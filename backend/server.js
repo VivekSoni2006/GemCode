@@ -7,7 +7,6 @@ import mongoose from "mongoose";
 import jwt from "jsonwebtoken";
 import { Server } from "socket.io";
 
-
 import projectModel from "./models/project.model.js";
 import { generateResult } from "./services/ai.service.js";
 
