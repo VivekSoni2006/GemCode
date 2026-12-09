@@ -392,6 +392,96 @@ input {
   background: rgb(var(--color-background) / 0.76);
 }
 
+.gc-resize-handle {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+  min-height: 0;
+  touch-action: none;
+}
+
+.gc-resize-handle--vertical {
+  cursor: col-resize;
+}
+
+.gc-resize-handle--horizontal {
+  cursor: row-resize;
+}
+
+.gc-resize-handle--vertical::after,
+.gc-resize-handle--horizontal::after {
+  position: absolute;
+  content: "";
+  background: rgb(var(--color-border));
+  transition: background-color 140ms ease, width 140ms ease, height 140ms ease;
+}
+
+.gc-resize-handle--vertical::after {
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  transform: translateX(-50%);
+}
+
+.gc-resize-handle--horizontal::after {
+  top: 50%;
+  right: 0;
+  left: 0;
+  height: 1px;
+  transform: translateY(-50%);
+}
+
+.gc-resize-handle:hover::after,
+.gc-resize-handle:focus-visible::after,
+.gc-resize-handle[data-active="true"]::after {
+  background: rgb(var(--color-primary));
+}
+
+.gc-resize-handle--vertical:hover::after,
+.gc-resize-handle--vertical:focus-visible::after,
+.gc-resize-handle--vertical[data-active="true"]::after {
+  width: 2px;
+}
+
+.gc-resize-handle--horizontal:hover::after,
+.gc-resize-handle--horizontal:focus-visible::after,
+.gc-resize-handle--horizontal[data-active="true"]::after {
+  height: 2px;
+}
+
+.gc-workspace-preview--maximized {
+  position: fixed;
+  z-index: 60;
+  inset: 0;
+  display: flex;
+  width: 100vw;
+  height: 100dvh;
+  background: rgb(var(--color-background));
+}
+
+body.gc-workspace-resizing-x,
+body.gc-workspace-resizing-x *,
+body.gc-workspace-resizing-y,
+body.gc-workspace-resizing-y * {
+  user-select: none;
+}
+
+body.gc-workspace-resizing-x,
+body.gc-workspace-resizing-x * {
+  cursor: col-resize !important;
+}
+
+body.gc-workspace-resizing-x iframe,
+body.gc-workspace-resizing-y iframe {
+  pointer-events: none;
+}
+
+body.gc-workspace-resizing-y,
+body.gc-workspace-resizing-y * {
+  cursor: row-resize !important;
+}
+
 @media (max-height: 820px) and (min-width: 1024px) {
   .auth-brand {
     gap: 1.125rem;

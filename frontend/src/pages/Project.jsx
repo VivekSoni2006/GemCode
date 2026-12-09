@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useId } from 'react';
 import { useUser } from "../context/user.context";
-import { useLocation } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import axios from '../config/axios';
 import { initializeSocket, recieveMessage, sendMessage } from "../config/socket";
 import Markdown from 'markdown-to-jsx';
@@ -8,6 +8,232 @@ import CodeMirror from '@uiw/react-codemirror';
 import { javascript } from '@codemirror/lang-javascript';
 import { dracula } from '@uiw/codemirror-theme-dracula';
 import { getWebContainer } from '../config/webContainer';
+
+const WORKSPACE_LAYOUT_STORAGE_KEY = "gemcode.workspace-layout.v1";
+const DEFAULT_WORKSPACE_LAYOUT = {
+  explorerWidth: 220,
+  chatWidth: 320,
+  outputRatio: 0.34,
+  terminalRatio: 0.5,
+  explorerCollapsed: false,
+  chatCollapsed: false,
+};
+const RESIZE_HANDLE_SIZE = 8;
+const MIN_EXPLORER_WIDTH = 160;
+const MAX_EXPLORER_WIDTH = 360;
+const MIN_CHAT_WIDTH = 260;
+const MAX_CHAT_WIDTH = 520;
+const MIN_EDITOR_WIDTH = 320;
+
+function clampLayoutValue(value, minimum, maximum) {
+  return Math.min(maximum, Math.max(minimum, value));
+}
+
+function readWorkspaceLayout() {
+  try {
+    const storedLayout = window.localStorage.getItem(WORKSPACE_LAYOUT_STORAGE_KEY);
+    if (!storedLayout) return { ...DEFAULT_WORKSPACE_LAYOUT };
+
+    const savedLayout = JSON.parse(storedLayout);
+    if (!savedLayout || typeof savedLayout !== "object" || Array.isArray(savedLayout)) {
+      console.warn("Saved workspace layout is invalid; using the default layout.");
+      return { ...DEFAULT_WORKSPACE_LAYOUT };
+    }
+
+    let hasInvalidValue = false;
+    const readNumber = (key, minimum, maximum) => {
+      const value = savedLayout[key];
+      if (value === undefined) return DEFAULT_WORKSPACE_LAYOUT[key];
+      if (!Number.isFinite(value)) {
+        hasInvalidValue = true;
+        return DEFAULT_WORKSPACE_LAYOUT[key];
+      }
+      return clampLayoutValue(value, minimum, maximum);
+    };
+    const readBoolean = (key) => {
+      const value = savedLayout[key];
+      if (value === undefined) return DEFAULT_WORKSPACE_LAYOUT[key];
+      if (typeof value !== "boolean") {
+        hasInvalidValue = true;
+        return DEFAULT_WORKSPACE_LAYOUT[key];
+      }
+      return value;
+    };
+
+    const layout = {
+      explorerWidth: readNumber("explorerWidth", MIN_EXPLORER_WIDTH, MAX_EXPLORER_WIDTH),
+      chatWidth: readNumber("chatWidth", MIN_CHAT_WIDTH, MAX_CHAT_WIDTH),
+      outputRatio: readNumber("outputRatio", 0.24, 0.6),
+      terminalRatio: readNumber("terminalRatio", 0.25, 0.75),
+      explorerCollapsed: readBoolean("explorerCollapsed"),
+      chatCollapsed: readBoolean("chatCollapsed"),
+    };
+    if (hasInvalidValue) {
+      console.warn("Invalid workspace layout values were replaced with defaults.");
+    }
+    return layout;
+  } catch (error) {
+    console.error("Could not read the saved workspace layout.", error);
+    return { ...DEFAULT_WORKSPACE_LAYOUT };
+  }
+}
+
+function resolveWorkspaceLayout(layout, viewportWidth) {
+  const visibleHandleCount =
+    Number(!layout.explorerCollapsed) + Number(!layout.chatCollapsed);
+  const availablePanelWidth = Math.max(
+    MIN_EDITOR_WIDTH,
+    viewportWidth - MIN_EDITOR_WIDTH - visibleHandleCount * RESIZE_HANDLE_SIZE,
+  );
+  const maxExplorerWidth = Math.max(
+    MIN_EXPLORER_WIDTH,
+    Math.min(
+      MAX_EXPLORER_WIDTH,
+      viewportWidth * 0.34,
+      availablePanelWidth - (layout.chatCollapsed ? 0 : MIN_CHAT_WIDTH),
+    ),
+  );
+  const explorerWidth = layout.explorerCollapsed
+    ? 0
+    : clampLayoutValue(layout.explorerWidth, MIN_EXPLORER_WIDTH, maxExplorerWidth);
+  const maxChatWidth = Math.max(
+    MIN_CHAT_WIDTH,
+    Math.min(
+      MAX_CHAT_WIDTH,
+      viewportWidth * 0.42,
+      availablePanelWidth - (layout.explorerCollapsed ? 0 : explorerWidth),
+    ),
+  );
+  const chatWidth = layout.chatCollapsed
+    ? 0
+    : clampLayoutValue(layout.chatWidth, MIN_CHAT_WIDTH, maxChatWidth);
+
+  return { ...layout, explorerWidth, chatWidth };
+}
+
+function getWorkspaceGridColumns(layout, viewportWidth) {
+  const resolvedLayout = resolveWorkspaceLayout(layout, viewportWidth);
+  return `${resolvedLayout.explorerWidth}px ${
+    resolvedLayout.explorerWidth ? `${RESIZE_HANDLE_SIZE}px` : "0px"
+  } minmax(0, 1fr) ${
+    resolvedLayout.chatWidth ? `${RESIZE_HANDLE_SIZE}px` : "0px"
+  } ${resolvedLayout.chatWidth}px`;
+}
+
+function getFileGridColumns(layout, viewportWidth) {
+  const resolvedLayout = resolveWorkspaceLayout(layout, viewportWidth);
+  return `${resolvedLayout.explorerWidth}px ${
+    resolvedLayout.explorerWidth ? `${RESIZE_HANDLE_SIZE}px` : "0px"
+  } minmax(0, 1fr)`;
+}
+
+function getEditorGridRows(layout) {
+  return `minmax(0, 1fr) ${RESIZE_HANDLE_SIZE}px minmax(180px, ${layout.outputRatio * 100}%)`;
+}
+
+function getOutputGridColumns(layout) {
+  return `${layout.terminalRatio}fr ${RESIZE_HANDLE_SIZE}px ${1 - layout.terminalRatio}fr`;
+}
+
+function WorkspaceResizeHandle({
+  active,
+  ariaValueText,
+  className = "",
+  controls,
+  label,
+  max,
+  min,
+  onDoubleClick,
+  onKeyDown,
+  onPointerDown,
+  orientation,
+  value,
+}) {
+  const isVertical = orientation === "vertical";
+
+  return (
+    <div
+      role="separator"
+      tabIndex={0}
+      aria-label={label}
+      aria-orientation={orientation}
+      aria-controls={controls}
+      aria-valuemin={min}
+      aria-valuemax={max}
+      aria-valuenow={Math.round(value)}
+      aria-valuetext={ariaValueText}
+      data-active={active}
+      title="Drag to resize. Use arrow keys to adjust; double-click to reset."
+      className={`gc-resize-handle ${className} ${
+        isVertical ? "gc-resize-handle--vertical" : "gc-resize-handle--horizontal"
+      }`}
+      onPointerDown={onPointerDown}
+      onDoubleClick={onDoubleClick}
+      onKeyDown={onKeyDown}
+    />
+  );
+}
+
+function WorkspaceDialog({ children, description, onClose, open, title }) {
+  const dialogRef = useRef(null);
+  const titleId = useId();
+  const descriptionId = useId();
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+
+    if (open && !dialog.open) {
+      dialog.showModal();
+      dialog.querySelector("[data-dialog-initial-focus]")?.focus();
+    } else if (!open && dialog.open) {
+      dialog.close();
+    }
+  }, [open]);
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="gc-dialog m-auto max-h-[calc(100dvh_-_2rem)] w-[calc(100%_-_2rem)] max-w-[28rem] overflow-y-auto rounded-panel border border-border bg-surface p-0 text-foreground shadow-none"
+      aria-modal="true"
+      aria-labelledby={titleId}
+      aria-describedby={description ? descriptionId : undefined}
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div className="relative p-6">
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label={`Close ${title.toLowerCase()} dialog`}
+          className="absolute right-4 top-4 grid h-9 w-9 place-items-center rounded-control text-muted hover:bg-elevated hover:text-foreground"
+        >
+          <i className="ri-close-line text-xl" aria-hidden="true" />
+        </button>
+        <h2
+          id={titleId}
+          className="pr-10 text-lg font-semibold tracking-tight text-foreground"
+        >
+          {title}
+        </h2>
+        {description && (
+          <p
+            id={descriptionId}
+            className="mt-1 text-sm leading-5 text-muted"
+          >
+            {description}
+          </p>
+        )}
+        <div className="mt-5">{children}</div>
+      </div>
+    </dialog>
+  );
+}
 
 function WriteAiMessage({ text }) {
   const containerRef = useRef(null);
@@ -43,12 +269,16 @@ function WriteAiMessage({ text }) {
   const displayText = typeof parsedText === 'object' && parsedText.text ? parsedText.text : parsedText;
 
   return (
-    <div className="overflow-auto rounded-lg p-3 md:p-4 shadow-xl border max-w-full md:max-w-2xl mx-auto" ref={containerRef}>
-      <p className="text-xs font-semibold mb-2 text-gray-500">AI Assistant</p>
-
-      {/* Display text in yellow box */}
+    <article
+      className="max-w-full overflow-auto rounded-panel border border-primary/30 bg-primary/5 p-3"
+      ref={containerRef}
+    >
+      <div className="mb-2 flex items-center gap-2 text-xs font-medium text-primary">
+        <i className="ri-sparkling-line" aria-hidden="true" />
+        <span>GemCode AI</span>
+      </div>
       {displayText && (
-        <div className="bg-yellow-100 text-black border border-yellow-300 rounded-lg p-3 mb-2 overflow-x-auto">
+        <div className="break-words text-sm leading-6 text-foreground [&_a]:text-primary [&_a]:underline [&_a]:underline-offset-4 [&_blockquote]:border-l-2 [&_blockquote]:border-border [&_blockquote]:pl-3 [&_code]:rounded [&_code]:bg-elevated [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-[0.8em] [&_h1]:mb-2 [&_h1]:text-base [&_h1]:font-semibold [&_h2]:mb-2 [&_h2]:text-sm [&_h2]:font-semibold [&_li]:ml-4 [&_li]:list-disc [&_ol_li]:list-decimal [&_p]:mb-2 [&_pre]:my-3 [&_pre]:overflow-x-auto [&_pre]:rounded-control [&_pre]:border [&_pre]:border-border [&_pre]:bg-background [&_pre]:p-3 [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_ul]:my-2">
           <Markdown
             children={
               typeof displayText === 'string'
@@ -58,7 +288,7 @@ function WriteAiMessage({ text }) {
           />
         </div>
       )}
-    </div>
+    </article>
   );
 }
 
@@ -82,18 +312,93 @@ function ProjectPage() {
   const [webContainer, setWebContainer] = useState(null);
   const [isRunning, setIsRunning] = useState(false);
   const [runOutput, setRunOutput] = useState("");
+  const [runtimeError, setRuntimeError] = useState("");
   const [showFileSidebar, setShowFileSidebar] = useState(true);
   const [showChatSidebar, setShowChatSidebar] = useState(true);
+  const [workspaceLayout, setWorkspaceLayout] = useState(readWorkspaceLayout);
+  const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
+  const [activeResizePanel, setActiveResizePanel] = useState(null);
+  const [isPreviewMaximized, setIsPreviewMaximized] = useState(false);
+  const [layoutPersistenceError, setLayoutPersistenceError] = useState("");
   const [iframeUrl, setIframeUrl] = useState(null);
   const [routing, setRouting] = useState('/');
   const editorRef = useRef(null);
+  const workspaceRef = useRef(null);
+  const fileAreaRef = useRef(null);
+  const editorAreaRef = useRef(null);
+  const outputSplitRef = useRef(null);
+  const resizeCleanupRef = useRef(null);
+  const workspaceLayoutRef = useRef(workspaceLayout);
+  const previewSectionRef = useRef(null);
+  const previewMaximizeButtonRef = useRef(null);
   const [isSaved, setIsSaved] = useState(false);
+  const [isDirty, setIsDirty] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  workspaceLayoutRef.current = workspaceLayout;
   
   // Store reference to current running processes
   const activeProcessRef = useRef(null);
 
   const consoleOutputRef = useRef(null);
   //const isEditable = selectedFile && fileTree[selectedFile] && fileTree[selectedFile].file;
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        WORKSPACE_LAYOUT_STORAGE_KEY,
+        JSON.stringify(workspaceLayout),
+      );
+      setLayoutPersistenceError("");
+    } catch (error) {
+      console.error("Could not save the workspace layout.", error);
+      setLayoutPersistenceError("Workspace layout could not be saved locally.");
+    }
+  }, [workspaceLayout]);
+
+  useEffect(() => {
+    if (!activeResizePanel) return undefined;
+    const resizeClass = activeResizePanel === "output"
+      ? "gc-workspace-resizing-y"
+      : "gc-workspace-resizing-x";
+    document.body.classList.add(resizeClass);
+    return () => document.body.classList.remove(resizeClass);
+  }, [activeResizePanel]);
+
+  useEffect(() => () => resizeCleanupRef.current?.(), []);
+
+  useEffect(() => {
+    if (!isPreviewMaximized) return undefined;
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") {
+        setIsPreviewMaximized(false);
+        return;
+      }
+      if (event.key !== "Tab") return;
+
+      const focusableElements = Array.from(
+        previewSectionRef.current?.querySelectorAll(
+          'button:not([disabled]), input:not([disabled]), iframe',
+        ) || [],
+      );
+      if (!focusableElements.length) {
+        event.preventDefault();
+        previewMaximizeButtonRef.current?.focus();
+        return;
+      }
+
+      const firstElement = focusableElements[0];
+      const lastElement = focusableElements[focusableElements.length - 1];
+      if (event.shiftKey && (document.activeElement === firstElement || !previewSectionRef.current?.contains(document.activeElement))) {
+        event.preventDefault();
+        lastElement.focus();
+      } else if (!event.shiftKey && (document.activeElement === lastElement || !previewSectionRef.current?.contains(document.activeElement))) {
+        event.preventDefault();
+        firstElement.focus();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isPreviewMaximized]);
 
   useEffect(() => {
     if (consoleOutputRef.current) {
@@ -104,6 +409,214 @@ function ProjectPage() {
   const resetPreview = () => {
     setRouting('/');
     setIframeUrl(null);
+  };
+
+  const getResizeBounds = (panel, layout) => {
+    const resolvedLayout = resolveWorkspaceLayout(layout, window.innerWidth);
+    if (panel === "explorer" || panel === "chat") {
+      const handleCount =
+        Number(!layout.explorerCollapsed) + Number(!layout.chatCollapsed);
+      const availablePanelWidth = Math.max(
+        MIN_EDITOR_WIDTH,
+        window.innerWidth - MIN_EDITOR_WIDTH - handleCount * RESIZE_HANDLE_SIZE,
+      );
+      if (panel === "explorer") {
+        return {
+          min: MIN_EXPLORER_WIDTH,
+          max: Math.max(
+            MIN_EXPLORER_WIDTH,
+            Math.min(
+              MAX_EXPLORER_WIDTH,
+              window.innerWidth * 0.34,
+              availablePanelWidth - resolvedLayout.chatWidth,
+            ),
+          ),
+        };
+      }
+      return {
+        min: MIN_CHAT_WIDTH,
+        max: Math.max(
+          MIN_CHAT_WIDTH,
+          Math.min(
+            MAX_CHAT_WIDTH,
+            window.innerWidth * 0.42,
+            availablePanelWidth - resolvedLayout.explorerWidth,
+          ),
+        ),
+      };
+    }
+
+    if (panel === "output") {
+      const height = Math.max(1, editorAreaRef.current?.clientHeight || 720);
+      const minimum = Math.max(0.24, 180 / height);
+      const maximum = Math.min(0.6, (height - 160 - RESIZE_HANDLE_SIZE) / height);
+      return { min: Math.min(minimum, maximum), max: Math.max(minimum, maximum) };
+    }
+
+    return { min: 0.25, max: 0.75 };
+  };
+
+  const applyWorkspaceLayoutToDOM = (layout) => {
+    const width = window.innerWidth;
+    if (workspaceRef.current) {
+      workspaceRef.current.style.gridTemplateColumns = getWorkspaceGridColumns(layout, width);
+    }
+    if (fileAreaRef.current) {
+      fileAreaRef.current.style.gridTemplateColumns = getFileGridColumns(layout, width);
+    }
+    if (editorAreaRef.current) {
+      editorAreaRef.current.style.gridTemplateRows = getEditorGridRows(layout);
+    }
+    if (outputSplitRef.current) {
+      outputSplitRef.current.style.gridTemplateColumns = getOutputGridColumns(layout);
+    }
+  };
+
+  const startWorkspaceResize = (event, panel) => {
+    if (event.button !== 0 || event.isPrimary === false) return;
+    event.preventDefault();
+
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const startLayout = { ...workspaceLayoutRef.current };
+    const pointerId = event.pointerId;
+    const centerHeight = Math.max(1, editorAreaRef.current?.clientHeight || 720);
+    const outputWidth = Math.max(1, outputSplitRef.current?.clientWidth || 720);
+    let nextLayout = startLayout;
+
+    const updateFromPointer = (clientX, clientY) => {
+      const deltaX = clientX - startX;
+      const deltaY = clientY - startY;
+      const bounds = getResizeBounds(panel, startLayout);
+
+      if (panel === "explorer") {
+        const currentWidth = resolveWorkspaceLayout(startLayout, window.innerWidth).explorerWidth;
+        nextLayout = {
+          ...startLayout,
+          explorerWidth: clampLayoutValue(currentWidth + deltaX, bounds.min, bounds.max),
+        };
+      } else if (panel === "chat") {
+        const currentWidth = resolveWorkspaceLayout(startLayout, window.innerWidth).chatWidth;
+        nextLayout = {
+          ...startLayout,
+          chatWidth: clampLayoutValue(currentWidth - deltaX, bounds.min, bounds.max),
+        };
+      } else if (panel === "output") {
+        nextLayout = {
+          ...startLayout,
+          outputRatio: clampLayoutValue(
+            startLayout.outputRatio - deltaY / centerHeight,
+            bounds.min,
+            bounds.max,
+          ),
+        };
+      } else {
+        nextLayout = {
+          ...startLayout,
+          terminalRatio: clampLayoutValue(
+            startLayout.terminalRatio + deltaX / outputWidth,
+            bounds.min,
+            bounds.max,
+          ),
+        };
+      }
+
+      applyWorkspaceLayoutToDOM(nextLayout);
+    };
+
+    const removeListeners = () => {
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerEnd);
+      window.removeEventListener("pointercancel", handlePointerEnd);
+      window.removeEventListener("blur", handleWindowBlur);
+      resizeCleanupRef.current = null;
+    };
+    const handlePointerMove = (moveEvent) => {
+      if (moveEvent.pointerId === pointerId) {
+        updateFromPointer(moveEvent.clientX, moveEvent.clientY);
+      }
+    };
+    const finishResize = (pointerEvent) => {
+      if (pointerEvent?.pointerId !== undefined && pointerEvent.pointerId !== pointerId) return;
+      if (pointerEvent) updateFromPointer(pointerEvent.clientX, pointerEvent.clientY);
+      removeListeners();
+      setWorkspaceLayout(nextLayout);
+      setActiveResizePanel(null);
+    };
+    const handlePointerEnd = (endEvent) => finishResize(endEvent);
+    const handleWindowBlur = () => finishResize();
+
+    resizeCleanupRef.current?.();
+    setActiveResizePanel(panel);
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", handlePointerEnd);
+    window.addEventListener("pointercancel", handlePointerEnd);
+    window.addEventListener("blur", handleWindowBlur);
+    resizeCleanupRef.current = removeListeners;
+  };
+
+  const resetResizePanel = (panel) => {
+    const defaults = {
+      explorer: { explorerWidth: DEFAULT_WORKSPACE_LAYOUT.explorerWidth },
+      chat: { chatWidth: DEFAULT_WORKSPACE_LAYOUT.chatWidth },
+      output: { outputRatio: DEFAULT_WORKSPACE_LAYOUT.outputRatio },
+      terminal: { terminalRatio: DEFAULT_WORKSPACE_LAYOUT.terminalRatio },
+    };
+    setWorkspaceLayout((current) => ({ ...current, ...defaults[panel] }));
+  };
+
+  const adjustWorkspaceLayout = (event, panel) => {
+    if (event.key === "Home" || event.key === "End") {
+      event.preventDefault();
+      const bounds = getResizeBounds(panel, workspaceLayoutRef.current);
+      const value = event.key === "Home" ? bounds.min : bounds.max;
+      const values = {
+        explorer: { explorerWidth: value },
+        chat: { chatWidth: value },
+        output: { outputRatio: value },
+        terminal: { terminalRatio: value },
+      };
+      setWorkspaceLayout((current) => ({ ...current, ...values[panel] }));
+      return;
+    }
+
+    const key = event.key;
+    const horizontalPanel = panel === "explorer" || panel === "chat" || panel === "terminal";
+    if (
+      (horizontalPanel && key !== "ArrowLeft" && key !== "ArrowRight") ||
+      (!horizontalPanel && key !== "ArrowUp" && key !== "ArrowDown")
+    ) {
+      return;
+    }
+
+    event.preventDefault();
+    const step = event.shiftKey ? 40 : 12;
+    setWorkspaceLayout((current) => {
+      const bounds = getResizeBounds(panel, current);
+      if (panel === "explorer") {
+        const currentWidth = resolveWorkspaceLayout(current, window.innerWidth).explorerWidth;
+        const delta = key === "ArrowRight" ? step : -step;
+        return { ...current, explorerWidth: clampLayoutValue(currentWidth + delta, bounds.min, bounds.max) };
+      }
+      if (panel === "chat") {
+        const currentWidth = resolveWorkspaceLayout(current, window.innerWidth).chatWidth;
+        const delta = key === "ArrowLeft" ? step : -step;
+        return { ...current, chatWidth: clampLayoutValue(currentWidth + delta, bounds.min, bounds.max) };
+      }
+      if (panel === "output") {
+        const height = Math.max(1, editorAreaRef.current?.clientHeight || 720);
+        const delta = (key === "ArrowUp" ? step : -step) / height;
+        return { ...current, outputRatio: clampLayoutValue(current.outputRatio + delta, bounds.min, bounds.max) };
+      }
+      const width = Math.max(1, outputSplitRef.current?.clientWidth || 720);
+      const delta = (key === "ArrowRight" ? step : -step) / width;
+      return { ...current, terminalRatio: clampLayoutValue(current.terminalRatio + delta, bounds.min, bounds.max) };
+    });
+  };
+
+  const resetWorkspaceLayout = () => {
+    setWorkspaceLayout({ ...DEFAULT_WORKSPACE_LAYOUT });
+    setIsPreviewMaximized(false);
   };
   
   // Debounce function for autosave
@@ -141,6 +654,7 @@ function ProjectPage() {
       } catch (error) {
         console.error("Error killing process:", error);
         setRunOutput(prev => prev + `Error stopping process: ${error.message}\n`);
+        setRuntimeError(error.message || "Could not stop the running process.");
         // Reset state even on error to allow rerunning
         activeProcessRef.current = null;
         setIsRunning(false);
@@ -219,6 +733,7 @@ function ProjectPage() {
         }).catch(error => {
           console.error("Failed to start web container:", error);
           setRunOutput("Failed to initialize web container: " + error.message);
+          setRuntimeError(error.message || "Failed to initialize the browser runtime.");
         });
       }
 
@@ -239,6 +754,7 @@ function ProjectPage() {
             if (parsedMessage.fileTree) {
               const validatedFileTree = processFileTree(parsedMessage.fileTree);
               setFileTree(validatedFileTree);
+              setIsDirty(true);
               
               // Kill any running process before mounting new files
               killActiveProcess().then(() => {
@@ -248,6 +764,7 @@ function ProjectPage() {
                   webContainer.mount(validatedFileTree).catch(err => {
                     console.error("Error mounting file tree:", err);
                     setRunOutput(prev => prev + `\nError mounting files: ${err.message}\n`);
+                    setRuntimeError(err.message || "Could not load generated files into the runtime.");
                   });
                 }
               });
@@ -385,6 +902,7 @@ function ProjectPage() {
   useEffect(() => {
     setFileTree(initialProject.fileTree)
     const handleResize = () => {
+      setViewportWidth(window.innerWidth);
       if (window.innerWidth < 768) {
         setShowFileSidebar(false);
         setShowChatSidebar(true); // Show chat by default on mobile
@@ -480,7 +998,9 @@ function ProjectPage() {
 
     resetPreview();
     if (!webContainer) {
+      const message = "Browser runtime is still starting. Try running the project again shortly.";
       setRunOutput("Web container not initialized yet. Please try again later.");
+      setRuntimeError(message);
       return;
     }
   
@@ -490,6 +1010,7 @@ function ProjectPage() {
   
     setIsRunning(true);
     setRunOutput("Running code...\n");
+    setRuntimeError("");
     setIframeUrl(null); // Reset iframe URL
   
     try {
@@ -586,7 +1107,9 @@ function ProjectPage() {
       const installExitCode = await installProcess.exit;
       
       if (installExitCode !== 0) {
-        setRunOutput(prev => prev + `\nInstallation failed with exit code ${installExitCode}\n`);
+        const message = `Dependency installation failed with exit code ${installExitCode}.`;
+        setRunOutput(prev => prev + `\n${message}\n`);
+        setRuntimeError(message);
         setIsRunning(false);
         return;
       }
@@ -605,12 +1128,14 @@ function ProjectPage() {
       // Listen for server ready event (this is handled by WebContainer)
       webContainer.on("server-ready", (port, url) => {
         setIframeUrl(url);
+        setRuntimeError("");
         setRunOutput(prev => prev + `\nServer running at: ${url}\n`);
         console.log("Server ready:", port, url);
       });
       
     } catch (error) {
       setRunOutput(prev => prev + `\nError: ${error.message}\n`);
+      setRuntimeError(error.message || "The project could not be started.");
       console.error("Runtime error:", error);
       setIsRunning(false);
       activeProcessRef.current = null; // Clear reference on error
@@ -621,10 +1146,12 @@ function ProjectPage() {
   const saveFileTree = async () => {
     if (!project || !fileTree) {
       console.error("Cannot save: Project or fileTree is missing");
+      setSaveError("Project files are not ready to save yet.");
       return;
     }
     
     try {
+      setSaveError("");
       // First, ensure the current file content is saved to the fileTree
       const updatedFileTree = { ...fileTree };
       if (selectedFile && updatedFileTree[selectedFile] && updatedFileTree[selectedFile].file) {
@@ -644,18 +1171,26 @@ function ProjectPage() {
         // You could show a success notification here
         // For example, add a temporary state to show a "Saved!" message
         setIsSaved(true);
+        setIsDirty(false);
         setTimeout(() => setIsSaved(false), 2000);
       } else {
         console.error("Failed to save file tree:", response.data.message);
+        setSaveError(response.data.message || "Could not save project files. Try again.");
       }
     } catch (error) {
       console.error("Error saving file tree:", error);
+      setSaveError(
+        error.response?.data?.message || error.message || "Could not save project files. Try again."
+      );
     }
   };
   
   // Handle code changes
   const handleCodeChange = (value) => {
     setFileContent(value);
+    setIsDirty(true);
+    setIsSaved(false);
+    setSaveError("");
   };
   
   // Handle route change for iframe preview
@@ -686,112 +1221,261 @@ function ProjectPage() {
   };
 
   if (!project) return (
-    <div className="min-h-screen flex items-center justify-center bg-gray-50">
-      <div className="p-6 bg-white rounded-xl shadow-md">
-        <div className="flex items-center space-x-3">
-          <svg className="animate-spin h-5 w-5 text-indigo-600" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-          </svg>
-          <span className="text-indigo-600 font-medium">Loading project...</span>
-        </div>
+    <div className="flex min-h-screen items-center justify-center bg-background text-foreground">
+      <div className="flex items-center gap-3 text-sm text-muted" role="status">
+        <span className="gc-spinner text-primary" aria-hidden="true" />
+        <span>Loading project…</span>
       </div>
     </div>
   );
 
   return (
-    <div className="flex flex-col h-screen bg-gray-50 overflow-hidden">
+    <div className="flex h-screen min-h-[480px] flex-col overflow-hidden bg-background text-foreground">
+      <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border bg-surface px-2.5 md:px-4">
+        <div className="flex min-w-0 items-center gap-3">
+          <Link
+            to="/"
+            title="Back to projects"
+            aria-label="Back to projects"
+            className="grid h-8 w-8 shrink-0 place-items-center rounded-control text-muted hover:bg-elevated hover:text-foreground"
+          >
+            <i className="ri-arrow-left-line text-lg" aria-hidden="true" />
+          </Link>
+          <span className="hidden shrink-0 items-center gap-2 sm:flex">
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 32 32"
+              className="h-6 w-6 text-primary"
+              fill="none"
+            >
+              <path
+                d="M5 10 11 4h10l6 6-4 15H9L5 10Z"
+                stroke="currentColor"
+                strokeLinejoin="round"
+                strokeWidth="1.5"
+              />
+              <path
+                d="M5 10h22M11 4l5 6 5-6M11 10l5 15 5-15"
+                stroke="currentColor"
+                strokeLinejoin="round"
+                strokeWidth="1.5"
+              />
+            </svg>
+            <span className="text-sm font-semibold tracking-tight">GemCode</span>
+          </span>
+          <span className="hidden h-5 w-px bg-border sm:block" aria-hidden="true" />
+          <h1 className="min-w-0 truncate text-sm font-medium">{project.name}</h1>
+        </div>
+
+        <div className="hidden shrink-0 items-center gap-1 md:flex" role="group" aria-label="Workspace layout controls">
+          <button
+            type="button"
+            onClick={() => setWorkspaceLayout((layout) => ({
+              ...layout,
+              explorerCollapsed: !layout.explorerCollapsed,
+            }))}
+            className="grid h-8 w-8 place-items-center rounded-control text-muted hover:bg-elevated hover:text-foreground"
+            title={workspaceLayout.explorerCollapsed ? "Expand file explorer" : "Collapse file explorer"}
+            aria-label={workspaceLayout.explorerCollapsed ? "Expand file explorer" : "Collapse file explorer"}
+            aria-controls="workspace-file-explorer"
+            aria-pressed={!workspaceLayout.explorerCollapsed}
+          >
+            <i className="ri-layout-left-line" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setWorkspaceLayout((layout) => ({
+              ...layout,
+              chatCollapsed: !layout.chatCollapsed,
+            }))}
+            className="grid h-8 w-8 place-items-center rounded-control text-muted hover:bg-elevated hover:text-foreground"
+            title={workspaceLayout.chatCollapsed ? "Expand collaboration panel" : "Collapse collaboration panel"}
+            aria-label={workspaceLayout.chatCollapsed ? "Expand collaboration panel" : "Collapse collaboration panel"}
+            aria-controls="workspace-collaboration"
+            aria-pressed={!workspaceLayout.chatCollapsed}
+          >
+            <i className="ri-chat-3-line" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={resetWorkspaceLayout}
+            className="inline-flex h-8 items-center gap-1 rounded-control px-2 text-xs text-muted hover:bg-elevated hover:text-foreground"
+            title="Reset workspace layout"
+            aria-label="Reset workspace layout"
+          >
+            <i className="ri-refresh-line" aria-hidden="true" />
+            <span className="hidden xl:inline">Reset layout</span>
+          </button>
+          {layoutPersistenceError && (
+            <span className="max-w-40 text-[11px] text-danger" role="status">
+              {layoutPersistenceError}
+            </span>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <div
+            className={`hidden items-center gap-2 rounded-control border px-2.5 py-1 text-xs sm:flex ${
+              runtimeError
+                ? "border-danger/40 text-danger"
+                : isRunning
+                  ? "border-success/40 text-success"
+                  : "border-border text-muted"
+            }`}
+            role="status"
+            aria-live="polite"
+            title={runtimeError || undefined}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                runtimeError
+                  ? "bg-danger"
+                  : isRunning
+                    ? "bg-success"
+                    : "bg-muted"
+              }`}
+              aria-hidden="true"
+            />
+            {runtimeError ? "Runtime error" : isRunning ? "Running" : webContainer ? "Runtime ready" : "Starting runtime"}
+          </div>
+          {isRunning ? (
+            <button
+              type="button"
+              onClick={handleStopCode}
+              className="inline-flex h-8 items-center gap-1.5 rounded-control border border-border px-2.5 text-xs font-medium text-foreground hover:bg-elevated"
+              title="Stop project"
+            >
+              <i className="ri-stop-line text-base text-danger" aria-hidden="true" />
+              <span className="hidden sm:inline">Stop</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleRunCode}
+              className="inline-flex h-8 items-center gap-1.5 rounded-control bg-success px-2.5 text-xs font-semibold text-background hover:brightness-110"
+              title="Run project"
+            >
+              <i className="ri-play-line text-base" aria-hidden="true" />
+              <span className="hidden sm:inline">Run</span>
+            </button>
+          )}
+        </div>
+      </header>
+
       {/* Mobile navigation bar */}
-      <div className="md:hidden flex items-center justify-between bg-indigo-700 text-white p-3 shadow-md">
+      <nav className="flex h-11 shrink-0 items-center justify-center gap-2 border-b border-border bg-surface px-3 md:hidden" aria-label="Workspace panels">
         <button 
+          type="button"
+          aria-pressed={showChatSidebar}
           onClick={() => {
             setShowChatSidebar(true);
             setShowFileSidebar(false);
           }}
-          className={`px-3 py-1 rounded-lg ${showChatSidebar ? 'bg-indigo-900' : 'bg-indigo-800'} transition-colors`}>
+          className={`h-8 rounded-control px-3 text-xs font-medium ${showChatSidebar ? 'bg-elevated text-foreground' : 'text-muted hover:bg-elevated'}`}>
           <i className="ri-chat-3-line mr-1"></i> Chat
         </button>
-        <div className="font-medium truncate mx-2">{project.name}</div>
         <button 
+          type="button"
+          aria-pressed={showFileSidebar}
           onClick={() => {
             setShowChatSidebar(false);
             setShowFileSidebar(true);
           }}
-          className={`px-3 py-1 rounded-lg ${showFileSidebar ? 'bg-indigo-900' : 'bg-indigo-800'} transition-colors`}>
+          className={`h-8 rounded-control px-3 text-xs font-medium ${showFileSidebar ? 'bg-elevated text-foreground' : 'text-muted hover:bg-elevated'}`}>
           <i className="ri-code-line mr-1"></i> Code
         </button>
-      </div>
+      </nav>
   
-      <div className="flex flex-1 overflow-hidden">
+      <main
+        ref={workspaceRef}
+        style={{ gridTemplateColumns: getWorkspaceGridColumns(workspaceLayout, viewportWidth) }}
+        className={`flex min-h-0 flex-1 flex-col overflow-hidden md:grid ${
+          activeResizePanel ? "select-none" : ""
+        }`}
+      >
         {/* Left sidebar - Chat & Collaborator Section */}
-        {showChatSidebar && (
-          <div className="w-full md:w-1/3 lg:w-1/4 bg-white border-r border-gray-200 flex flex-col md:min-w-[320px] md:max-w-md shadow-md">
-            <div className="flex items-center justify-between p-3 md:p-4 bg-gradient-to-r from-indigo-600 to-indigo-700 text-white shadow-md">
-              <div className="flex space-x-2">
+        <aside
+          id="workspace-collaboration"
+          aria-hidden={!showChatSidebar || workspaceLayout.chatCollapsed}
+          inert={!showChatSidebar || workspaceLayout.chatCollapsed}
+          className={`${showChatSidebar ? "flex" : "hidden md:flex"} order-last min-h-0 w-full shrink-0 flex-col overflow-hidden border-t border-border bg-surface md:col-start-5 md:row-start-1 md:w-auto md:min-w-0 md:border-t-0`}
+        >
+            <div className="flex min-h-12 items-center justify-between gap-2 border-b border-border px-3">
+              <div className="min-w-0">
+                <h2 className="text-sm font-semibold text-foreground">Collaboration</h2>
+                <p className="text-xs text-muted">{project.users.length} collaborators</p>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
                 <button
+                  type="button"
                   onClick={() => setShowAddModal(true)}
-                  className="px-3 py-1 md:px-4 md:py-2 bg-white text-indigo-600 text-xs md:text-sm font-semibold rounded-lg shadow hover:bg-gray-50 transition-colors"
+                  className="grid h-8 w-8 place-items-center rounded-control text-muted hover:bg-elevated hover:text-primary"
+                  title="Add collaborator"
+                  aria-label="Add collaborator"
                 >
-                  <i className="ri-user-add-line mr-1"></i> Add
+                  <i className="ri-user-add-line" aria-hidden="true" />
                 </button>
                 <button
+                  type="button"
                   onClick={() => setShowRemoveModal(true)}
-                  className="px-3 py-1 md:px-4 md:py-2 bg-white text-red-600 text-xs md:text-sm font-semibold rounded-lg shadow hover:bg-gray-50 transition-colors"
+                  className="grid h-8 w-8 place-items-center rounded-control text-muted hover:bg-elevated hover:text-danger"
+                  title="Remove collaborator"
+                  aria-label="Remove collaborator"
                 >
-                  <i className="ri-user-unfollow-line mr-1"></i> Remove
+                  <i className="ri-user-unfollow-line" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowDetails((current) => !current)}
+                  className={`grid h-8 w-8 place-items-center rounded-control ${
+                    showDetails ? "bg-elevated text-primary" : "text-muted hover:bg-elevated hover:text-foreground"
+                  }`}
+                  title={showDetails ? "Show conversation" : "Show project details"}
+                  aria-label={showDetails ? "Show conversation" : "Show project details"}
+                  aria-pressed={showDetails}
+                >
+                  <i className="ri-group-line" aria-hidden="true" />
                 </button>
               </div>
-  
-              {showDetails ? (
-                <button
-                  onClick={() => setShowDetails(false)}
-                  className="px-3 py-1 md:px-4 md:py-2 bg-white text-red-600 text-xs md:text-sm font-semibold rounded-lg shadow hover:bg-gray-50 transition-colors"
-                >
-                  <i className="ri-close-line mr-1"></i> Close
-                </button>
-              ) : (
-                <button
-                  onClick={() => setShowDetails(true)}
-                  className="flex items-center gap-1 md:gap-2 px-3 py-1 md:px-4 md:py-2 bg-white text-indigo-600 text-xs md:text-sm font-semibold rounded-lg shadow hover:bg-gray-50 transition-colors"
-                >
-                  <span className="truncate max-w-[100px] md:max-w-[120px]">{project.name}</span>
-                  <i className="ri-group-line text-base md:text-lg" />
-                </button>
-              )}
               
               {/* Mobile only close button */}
               <button 
-                className="md:hidden ml-1 text-white hover:text-gray-200 transition-colors"
-                onClick={() => setShowChatSidebar(false)}>
-                <i className="ri-close-line text-xl"></i>
+                type="button"
+                className="ml-1 grid h-8 w-8 place-items-center rounded-control text-muted hover:bg-elevated md:hidden"
+                onClick={() => setShowChatSidebar(false)}
+                title="Close collaboration panel"
+                aria-label="Close collaboration panel"
+              >
+                <i className="ri-close-line text-xl" aria-hidden="true" />
               </button>
             </div>
   
             {showDetails ? (
-              <div className="flex-1 overflow-y-auto p-4 md:p-5 bg-gray-50">
-                <h3 className="text-lg md:text-xl font-bold text-indigo-700 mb-4 flex items-center gap-2">
-                  <i className="ri-folder-info-line"></i> Project Details
-                </h3>
-                <div className="mb-4 md:mb-5">
-                  <p className="text-xs md:text-sm text-gray-500 mb-1 font-medium">Project Name</p>
-                  <div className="bg-white border px-4 py-3 rounded-lg shadow-sm">{project.name}</div>
+              <div className="min-h-0 flex-1 overflow-y-auto p-4">
+                <div className="mb-5">
+                  <p className="mb-1 text-xs font-medium text-muted">Project name</p>
+                  <p className="break-words text-sm text-foreground">{project.name}</p>
                 </div>
                 <div>
-                  <p className="text-xs md:text-sm text-gray-500 mb-2 font-medium flex items-center gap-1">
-                    <i className="ri-team-line"></i> Collaborators ({project.users.length})
-                  </p>
-                  <ul className="space-y-3 mt-2">
-                    {project.users.map((user, idx) => (
-                      <li key={idx} className="flex items-center gap-3 bg-white border px-4 py-3 rounded-lg shadow-sm hover:shadow transition-shadow">
-                        <div className="bg-indigo-100 text-indigo-700 p-2 rounded-full">
-                          <i className="ri-user-line text-base md:text-lg" />
+                  <h3 className="mb-3 text-xs font-semibold text-muted">
+                    Collaborators ({project.users.length})
+                  </h3>
+                  <ul className="divide-y divide-border">
+                    {project.users.map((projectUser, idx) => (
+                      <li key={projectUser._id || idx} className="flex items-center gap-3 py-3">
+                        <div className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-elevated text-muted">
+                          <i className="ri-user-line text-sm" aria-hidden="true" />
                         </div>
-                        <div className="flex-1">
-                          <p className="text-sm font-medium text-gray-800">{user.name || `User ${idx + 1}`}</p>
-                          <p className="text-xs text-gray-500">{user.email}</p>
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-medium text-foreground">
+                            {projectUser.name || `User ${idx + 1}`}
+                          </p>
+                          <p className="truncate text-xs text-muted">{projectUser.email}</p>
                         </div>
-                        {user._id === project.owner && (
-                          <span className="px-2 py-1 bg-indigo-100 text-indigo-700 text-xs rounded-full">Owner</span>
+                        {projectUser._id === project.owner && (
+                          <span className="rounded-control border border-border px-2 py-1 text-[11px] text-muted">
+                            Owner
+                          </span>
                         )}
                       </li>
                     ))}
@@ -800,422 +1484,556 @@ function ProjectPage() {
               </div>
             ) : (
               <>
-                <div className="flex-1 overflow-y-auto p-3 md:p-4 space-y-4 md:space-y-5 bg-gray-50">
-                  {messages.map((msg) =>
+                <div
+                  className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3"
+                  role="log"
+                  aria-label="Project conversation"
+                  aria-live="polite"
+                >
+                  {messages.length === 0 ? (
+                    <div className="flex h-full min-h-32 flex-col items-center justify-center px-4 text-center">
+                      <i className="ri-chat-3-line mb-2 text-xl text-muted" aria-hidden="true" />
+                      <p className="text-sm font-medium text-foreground">No messages yet</p>
+                      <p className="mt-1 max-w-[24ch] text-xs leading-5 text-muted">
+                        Send a message to your collaborators or start with @ai for code help.
+                      </p>
+                    </div>
+                  ) : messages.map((msg) =>
                     msg.sender === "AI" ? (
                       <WriteAiMessage key={msg.id} text={msg.text} />
-                    ) : msg.type === "incoming" ? (
-                      <div key={msg.id} className="w-fit max-w-[85%] bg-white p-3 md:p-4 rounded-lg shadow-sm border-l-4 border-gray-300">
-                        <p className="text-xs text-gray-500 mb-1 font-medium">{msg.sender}</p>
-                        <p className="text-sm text-gray-700">{msg.text}</p>
-                      </div>
                     ) : (
-                      <div key={msg.id} className="ml-auto w-fit max-w-[85%] bg-indigo-50 p-3 md:p-4 rounded-lg shadow-sm text-right border-r-4 border-indigo-300">
-                        <p className="text-xs text-gray-500 mb-1 font-medium">{msg.sender}</p>
-                        <p className="text-sm text-gray-700">{msg.text}</p>
-                      </div>
+                      <article
+                        key={msg.id}
+                        className={`w-fit max-w-[92%] rounded-panel border p-3 ${
+                          msg.type === "incoming"
+                            ? "border-border bg-elevated"
+                            : "ml-auto border-primary/30 bg-primary/10"
+                        }`}
+                      >
+                        <div className={`mb-1 flex items-center gap-2 text-xs font-medium ${
+                          msg.type === "incoming" ? "text-muted" : "text-primary"
+                        }`}>
+                          <span>{msg.sender}</span>
+                          {msg.type === "outgoing" && <span className="text-[11px]">You</span>}
+                        </div>
+                        <p className="whitespace-pre-wrap break-words text-sm leading-5 text-foreground">
+                          {msg.text}
+                        </p>
+                      </article>
                     )
                   )}
                   <div ref={messagesEndRef} />
                 </div>
-                <div className="p-3 md:p-4 border-t border-gray-200 bg-white">
+                <div className="shrink-0 border-t border-border bg-surface p-3">
                   <div className="flex items-center gap-2">
                     <input
                       type="text"
                       value={newMessage}
                       onChange={(e) => setNewMessage(e.target.value)}
-                      onKeyPress={(e) => e.key === 'Enter' && handleSendMessage()}
-                      placeholder="Type your message..."
-                      className="flex-1 px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-400 text-sm transition-shadow"
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          handleSendMessage();
+                        }
+                      }}
+                      placeholder="Message or start with @ai…"
+                      aria-label="Message collaborators"
+                      className="gc-field min-w-0 flex-1 text-sm"
                     />
                     <button
+                      type="button"
                       onClick={handleSendMessage}
                       disabled={!newMessage.trim()}
-                      className={`px-4 py-2 rounded-lg text-white text-sm flex items-center gap-1 ${
-                        !newMessage.trim() ? 'bg-indigo-400 cursor-not-allowed' : 'bg-indigo-600 hover:bg-indigo-700'
-                      } transition-colors`}
+                      className="grid h-11 w-11 shrink-0 place-items-center rounded-control bg-primary text-background hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+                      title="Send message"
+                      aria-label="Send message"
                     >
-                      <i className="ri-send-plane-fill"></i>
-                      Send
+                      <i className="ri-send-plane-fill" aria-hidden="true" />
                     </button>
                   </div>
+                  <p className="mt-2 text-[11px] text-muted">
+                    Start a message with <code className="font-mono text-primary">@ai</code> to ask for code help.
+                  </p>
                 </div>
               </>
             )}
-          </div>
-        )}
+          </aside>
   
         {/* Right section of the page - Code Editor Area */}
-        {showFileSidebar && (
-          <div className="flex-1 flex flex-col h-full md:flex-row overflow-hidden">
+          <div
+            ref={fileAreaRef}
+            style={{ gridTemplateColumns: getFileGridColumns(workspaceLayout, viewportWidth) }}
+            aria-hidden={!showFileSidebar}
+            inert={!showFileSidebar}
+            className={`${showFileSidebar ? "flex" : "hidden md:grid"} min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:grid md:col-start-1 md:col-span-3 md:row-start-1`}
+          >
             {/* File list sidebar */}
-            <div className="w-full md:w-56 lg:w-64 bg-gray-800 text-white border-r border-gray-700 flex flex-col overflow-hidden">
-              <div className="p-3 md:p-4 border-b border-gray-700 flex justify-between items-center">
-                <h3 className="font-semibold text-sm">Files</h3>
+            <aside
+              id="workspace-file-explorer"
+              aria-hidden={workspaceLayout.explorerCollapsed}
+              inert={workspaceLayout.explorerCollapsed}
+              className="flex h-40 w-full shrink-0 flex-col overflow-hidden border-b border-border bg-surface md:col-start-1 md:row-start-1 md:h-auto md:w-auto md:min-w-0 md:border-b-0"
+            >
+              <div className="flex h-11 shrink-0 items-center justify-between border-b border-border px-3">
+                <h2 className="text-xs font-semibold text-muted">Files</h2>
+                <span className="text-[11px] text-muted">
+                  {Object.keys(fileTree || {}).length}
+                </span>
                 <button 
-                  className="md:hidden text-gray-400 hover:text-white transition-colors"
-                  onClick={() => setShowFileSidebar(false)}>
-                  <i className="ri-close-line text-xl"></i>
+                  type="button"
+                  className="grid h-8 w-8 place-items-center rounded-control text-muted hover:bg-elevated hover:text-foreground md:hidden"
+                  onClick={() => setShowFileSidebar(false)}
+                  title="Close file explorer"
+                  aria-label="Close file explorer"
+                >
+                  <i className="ri-close-line text-xl" aria-hidden="true" />
                 </button>
               </div>
-              <div className="flex-1 overflow-y-auto p-2">
-                <ul className="space-y-1">
+              <div className="min-h-0 flex-1 overflow-y-auto p-2">
+                {Object.keys(fileTree || {}).length === 0 ? (
+                  <p className="px-2 py-3 text-xs leading-5 text-muted">No files in this project.</p>
+                ) : (
+                  <ul className="space-y-0.5">
                   {fileTree && Object.keys(fileTree).map((fileName) => (
-                    <li 
-                      key={fileName}
-                      className={`px-3 py-2 rounded-lg text-sm cursor-pointer ${
-                        selectedFile === fileName ? 'bg-gray-700 text-white' : 'text-gray-300 hover:bg-gray-700/50'
-                      }`}
-                      onClick={() => handleFileSelect(fileName)}
-                    >
-                      <i className={`ri-file-code-line mr-2 ${
-                        fileName.endsWith('.js') ? 'text-yellow-400' : 
-                        fileName.endsWith('.json') ? 'text-blue-400' :
-                        fileName.endsWith('.html') ? 'text-orange-400' :
-                        fileName.endsWith('.css') ? 'text-purple-400' : 'text-gray-400'
-                      }`}></i>
-                      {fileName}
+                    <li key={fileName}>
+                      <button
+                        type="button"
+                        aria-current={selectedFile === fileName ? "page" : undefined}
+                        onClick={() => handleFileSelect(fileName)}
+                        className={`flex min-h-8 w-full items-center gap-2 rounded-control px-2 text-left text-xs ${
+                          selectedFile === fileName
+                            ? "bg-elevated text-foreground"
+                            : "text-muted hover:bg-elevated/70 hover:text-foreground"
+                        }`}
+                      >
+                        <i
+                          className={`ri-file-code-line shrink-0 ${
+                            fileName.endsWith('.js') ? 'text-primary' :
+                            fileName.endsWith('.json') ? 'text-success' :
+                            fileName.endsWith('.html') ? 'text-danger' :
+                            fileName.endsWith('.css') ? 'text-primary' : 'text-muted'
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <span className="truncate">{fileName}</span>
+                      </button>
                     </li>
                   ))}
-                </ul>
+                  </ul>
+                )}
               </div>
-            </div>
+            </aside>
+
+            <WorkspaceResizeHandle
+              active={activeResizePanel === "explorer"}
+              ariaValueText={`${Math.round(resolveWorkspaceLayout(workspaceLayout, viewportWidth).explorerWidth)} pixels`}
+              className={workspaceLayout.explorerCollapsed ? "hidden" : "hidden md:block md:col-start-2 md:row-start-1"}
+              controls="workspace-file-explorer workspace-editor"
+              label="Resize file explorer"
+              min={getResizeBounds("explorer", workspaceLayout).min}
+              max={getResizeBounds("explorer", workspaceLayout).max}
+              onPointerDown={(event) => startWorkspaceResize(event, "explorer")}
+              onDoubleClick={() => resetResizePanel("explorer")}
+              onKeyDown={(event) => adjustWorkspaceLayout(event, "explorer")}
+              orientation="vertical"
+              value={resolveWorkspaceLayout(workspaceLayout, viewportWidth).explorerWidth}
+            />
             
             {/* Code editor area */}
-            <div className="flex-1 flex flex-col h-full overflow-hidden">
-              {/* Editor toolbar - modified to include Save button */}
-              <div className="bg-gray-100 p-2 border-b flex items-center justify-between">
-                <div className="flex items-center">
-                  <span className="text-sm font-medium px-3 py-1 bg-indigo-100 text-indigo-700 rounded-lg mr-2">
-                    {selectedFile}
-                  </span>
-                  {isSaved && (
-                    <span className="text-xs text-green-600 font-medium animate-fade-out">
-                      <i className="ri-check-line mr-1"></i>Saved!
+            <section
+              id="workspace-editor"
+              ref={editorAreaRef}
+              style={{ gridTemplateRows: getEditorGridRows(workspaceLayout) }}
+              className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:col-start-3 md:row-start-1 md:grid"
+            >
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+                {/* Editor toolbar - modified to include Save button */}
+                <div className="flex min-h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-background px-3">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="truncate text-xs font-medium text-foreground">
+                      {selectedFile ? (
+                        <>
+                          <i className="ri-file-code-line mr-1.5 text-primary" aria-hidden="true" />
+                          {selectedFile}
+                        </>
+                      ) : "No file selected"}
                     </span>
-                  )}
-                </div>
-                <div className="flex items-center gap-2">
-                  <button 
-                    onClick={saveFileTree}
-                    className="px-3 py-1 text-sm rounded-lg flex items-center gap-1 bg-blue-600 hover:bg-blue-700 text-white"
-                  >
-                    <i className="ri-save-line"></i> Save
-                  </button>
-                  <button 
-                    onClick={handleRunCode}
-                    disabled={isRunning}
-                    className={`px-3 py-1 text-sm rounded-lg flex items-center gap-1 ${
-                      isRunning ? 'bg-gray-400 cursor-wait' : 'bg-green-600 hover:bg-green-700 text-white'
-                    }`}>
-                    {isRunning ? (
-                      <>
-                        <svg className="animate-spin h-4 w-4 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                        </svg>
-                        Running...
-                      </>
-                    ) : (
-                      <>
-                        <i className="ri-play-line"></i> Run
-                      </>
-                    )}
-                  </button>
-                  <button 
-                    onClick={handleStopCode}
-                    disabled={!isRunning}
-                    className={`px-3 py-1 text-sm rounded-lg flex items-center gap-1 ${
-                      !isRunning ? 'bg-gray-400 cursor-not-allowed' : 'bg-red-600 hover:bg-red-700 text-white'
-                    }`}>
-                    <i className="ri-stop-line"></i> Stop
-                  </button>
-                </div>
-              </div>
-              
-              {/* Code editor */}
-              
-              <div className="flex-1 overflow-hidden">
-                <div className="h-full overflow-auto">
-                  <CodeMirror
-                    ref={editorRef}
-                    value={fileContent}
-                    height="100%"
-                    theme={dracula}
-                    onChange={handleCodeChange}
-                    extensions={[getLanguageExtension(selectedFile)]}
-                    basicSetup={{
-                      lineNumbers: true,
-                      highlightActiveLineGutter: true,
-                      highlightSpecialChars: true,
-                      foldGutter: true,
-                      dropCursor: true,
-                      allowMultipleSelections: true,
-                      indentOnInput: true,
-                      syntaxHighlighting: true,
-                      bracketMatching: true,
-                      closeBrackets: true,
-                      autocompletion: true,
-                      rectangularSelection: true,
-                      crosshairCursor: true,
-                      highlightActiveLine: true,
-                      highlightSelectionMatches: true,
-                      closeBracketsKeymap: true,
-                      defaultKeymap: true,
-                      searchKeymap: true,
-                      historyKeymap: true,
-                      foldKeymap: true,
-                      completionKeymap: true,
-                      lintKeymap: true
-                    }}
-                  />
-                </div>
-              </div>
-              
-              {/* Output and Preview Area */}
-              <div className="h-1/3 flex flex-col overflow-hidden bg-gray-900 text-white border-t border-gray-700">
-                <div className="flex items-center justify-between p-2 bg-gray-800 border-b border-gray-700">
-                  <div className="flex items-center space-x-2">
-                    <button 
-                      className={`px-3 py-1 text-xs rounded-lg ${!iframeUrl ? 'bg-gray-700 text-gray-300' : 'bg-blue-600 text-white'}`}
-                      disabled={!iframeUrl}
-                    >
-                      <i className="ri-terminal-line mr-1"></i> Output
-                    </button>
-                    {iframeUrl && (
-                      <div className="flex items-center">
-                        <form onSubmit={handleRouteChange} className="flex items-center">
-                          <input
-                            type="text"
-                            value={routing}
-                            onChange={(e) => setRouting(e.target.value)}
-                            placeholder="URL path"
-                            className="ml-2 px-2 py-1 text-xs bg-gray-700 text-white rounded-l-lg border border-gray-600 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                          />
-                          <button 
-                            type="submit"
-                            className="px-2 py-1 text-xs bg-blue-600 text-white rounded-r-lg border border-blue-700 hover:bg-blue-700"
-                          >
-                            Go
-                          </button>
-                        </form>
-                        <button
-                          onClick={() => {
-                            if (iframeUrl) {
-                              // Navigate to home route
-                              setRouting('/');
-                              try {
-                                const url = new URL(iframeUrl);
-                                setIframeUrl(`${url.origin}/`);
-                              } catch (error) {
-                                console.error("Error navigating to home:", error);
-                              }
-                            }
-                          }}
-                          className="ml-2 px-2 py-1 text-xs bg-gray-700 text-white rounded-lg border border-gray-600 hover:bg-gray-600"
-                        >
-                          <i className="ri-home-line mr-1"></i>
-                        </button>
-                        <button
-                          onClick={() => {
-                            if (iframeUrl) {
-                              // Refresh current route
-                              try {
-                                const url = new URL(iframeUrl);
-                                setIframeUrl(`${url.origin}${url.pathname}`);
-                              } catch (error) {
-                                console.error("Error refreshing:", error);
-                              }
-                            }
-                          }}
-                          className="ml-2 px-2 py-1 text-xs bg-gray-700 text-white rounded-lg border border-gray-600 hover:bg-gray-600"
-                        >
-                          <i className="ri-refresh-line mr-1"></i>
-                        </button>
-                      </div>
-                    )}
+                    {isDirty ? (
+                      <span className="shrink-0 text-[11px] text-muted" role="status">
+                        Unsaved changes
+                      </span>
+                    ) : isSaved ? (
+                      <span className="shrink-0 text-[11px] text-success" role="status" aria-live="polite">
+                        <i className="ri-check-line mr-1" aria-hidden="true" />Saved
+                      </span>
+                    ) : null}
                   </div>
-                  <div className="flex items-center space-x-2">
-                    {isRunning ? (
-                      <button 
-                        onClick={handleStopCode}
-                        className="px-3 py-1 text-xs bg-red-600 text-white rounded-lg hover:bg-red-700"
-                      >
-                        <i className="ri-stop-line mr-1"></i> Stop
-                      </button>
-                    ) : (
-                      <button 
-                        onClick={handleRunCode}
-                        className="px-3 py-1 text-xs bg-green-600 text-white rounded-lg hover:bg-green-700"
-                      >
-                        <i className="ri-play-line mr-1"></i> Run
-                      </button>
-                    )}
+                  <div className="flex items-center gap-2">
+                    <button 
+                      type="button"
+                      onClick={saveFileTree}
+                      className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-control border border-border px-2.5 text-xs font-medium text-foreground hover:bg-elevated"
+                    >
+                      <i className="ri-save-line" aria-hidden="true" />
+                      Save
+                    </button>
                   </div>
                 </div>
                 
-                <div className="flex-1 flex overflow-hidden">
-                  {/* Console Output */}
-                  <div 
-                    ref={consoleOutputRef}
-                    className="flex-1 p-2 font-mono text-xs overflow-auto whitespace-pre-wrap"
-                  >
-                    {runOutput}
+                {/* Code editor */}
+                {saveError && (
+                  <p className="shrink-0 border-b border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger" role="alert">
+                    {saveError}
+                  </p>
+                )}
+                <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
+                  <div className="h-full min-w-0 overflow-auto">
+                    <CodeMirror
+                      ref={editorRef}
+                      value={fileContent}
+                      height="100%"
+                      theme={dracula}
+                      onChange={handleCodeChange}
+                      extensions={[getLanguageExtension(selectedFile)]}
+                      basicSetup={{
+                        lineNumbers: true,
+                        highlightActiveLineGutter: true,
+                        highlightSpecialChars: true,
+                        foldGutter: true,
+                        dropCursor: true,
+                        allowMultipleSelections: true,
+                        indentOnInput: true,
+                        syntaxHighlighting: true,
+                        bracketMatching: true,
+                        closeBrackets: true,
+                        autocompletion: true,
+                        rectangularSelection: true,
+                        crosshairCursor: true,
+                        highlightActiveLine: true,
+                        highlightSelectionMatches: true,
+                        closeBracketsKeymap: true,
+                        defaultKeymap: true,
+                        searchKeymap: true,
+                        historyKeymap: true,
+                        foldKeymap: true,
+                        completionKeymap: true,
+                        lintKeymap: true
+                      }}
+                    />
                   </div>
-                  
-                  {/* Preview iframe */}
-                  {iframeUrl && (
-                    <div className="flex-1 border-l border-gray-700 bg-white">
-                      <iframe 
-                        src={iframeUrl} 
-                        className="w-full h-full"
-                        title="Project Preview"
-                        sandbox="allow-forms allow-modals allow-pointer-lock allow-popups allow-same-origin allow-scripts allow-top-navigation"
-                      />
-                    </div>
-                  )}
                 </div>
               </div>
-            </div>
-          </div>
-        )}
-  
-        {/* Modal for adding collaborators */}
-        {showAddModal && (
-          <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
-            <div className="bg-white rounded-xl shadow-xl max-w-md w-full p-6">
-              <div className="flex justify-between items-center mb-4">
-                <h3 className="text-lg font-bold text-gray-800">Add Collaborators</h3>
-                <button 
-                  onClick={() => setShowAddModal(false)}
-                  className="text-gray-500 hover:text-gray-700"
+
+              <WorkspaceResizeHandle
+                active={activeResizePanel === "output"}
+                ariaValueText={`${Math.round(workspaceLayout.outputRatio * 100)} percent of workspace height for terminal and preview`}
+                className="hidden md:block md:col-start-1 md:row-start-2"
+                controls="workspace-editor workspace-output"
+                label="Resize editor and output split"
+                min={Math.round(getResizeBounds("output", workspaceLayout).min * 100)}
+                max={Math.round(getResizeBounds("output", workspaceLayout).max * 100)}
+                onPointerDown={(event) => startWorkspaceResize(event, "output")}
+                onDoubleClick={() => resetResizePanel("output")}
+                onKeyDown={(event) => adjustWorkspaceLayout(event, "output")}
+                orientation="horizontal"
+                value={Math.round(workspaceLayout.outputRatio * 100)}
+              />
+
+              {/* Terminal and live preview */}
+              <div
+                id="workspace-output"
+                className="flex h-[34%] min-h-[220px] max-h-[50%] shrink-0 flex-col overflow-hidden border-t border-border bg-background text-foreground md:col-start-1 md:row-start-3 md:h-auto md:min-h-0 md:max-h-none md:shrink md:flex-1 md:border-t-0"
+              >
+                <div
+                  ref={outputSplitRef}
+                  style={{ gridTemplateColumns: getOutputGridColumns(workspaceLayout) }}
+                  className="flex min-h-0 flex-1 flex-col overflow-hidden md:grid"
                 >
-                  <i className="ri-close-line text-xl"></i>
-                </button>
-              </div>
-              
-              <div className="max-h-64 overflow-y-auto mb-4">
-                {allUsers.length === 0 ? (
-                  <p className="text-gray-500 text-center py-4">No available users to add</p>
-                ) : (
-                  <ul className="space-y-2">
-                    {allUsers.map((user) => (
-                      <li key={user._id} className="flex items-center p-2 hover:bg-gray-50 rounded-lg">
-                        <input
-                          type="checkbox"
-                          id={`add-user-${user._id}`}
-                          checked={selectedUserIds.includes(user._id)}
-                          onChange={(e) => {
-                            if (e.target.checked) {
-                              setSelectedUserIds([...selectedUserIds, user._id]);
-                            } else {
-                              setSelectedUserIds(selectedUserIds.filter(id => id !== user._id));
-                            }
-                          }}
-                          className="mr-3 rounded text-indigo-600 focus:ring-indigo-500"
-                        />
-                        <label htmlFor={`add-user-${user._id}`} className="flex-1 cursor-pointer">
-                          <p className="text-sm font-medium text-gray-700">{user.name}</p>
-                          <p className="text-xs text-gray-500">{user.email}</p>
-                        </label>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-              
-              <div className="flex justify-end space-x-3">
-                <button
-                  onClick={() => setShowAddModal(false)}
-                  className="px-4 py-2 text-sm text-gray-700 border border-gray-300 rounded-lg hover:bg-gray-50"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={handleAddCollaborator}
-                  disabled={selectedUserIds.length === 0}
-                  className={`px-4 py-2 text-sm text-white rounded-lg ${
-                    selectedUserIds.length === 0
-                      ? 'bg-indigo-400 cursor-not-allowed'
-                      : 'bg-indigo-600 hover:bg-indigo-700'
-                  }`}
-                >
-                  Add Selected
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-  
-        {/* Modal for removing collaborators */}
-        {showRemoveModal && (
-          <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
-            <div className="bg-white rounded-xl shadow-xl max-w-md w-full p-6">
-              <div className="flex justify-between items-center mb-4">
-                <h3 className="text-lg font-bold text-gray-800">Remove Collaborators</h3>
-                <button 
-                  onClick={() => setShowRemoveModal(false)}
-                  className="text-gray-500 hover:text-gray-700"
-                >
-                  <i className="ri-close-line text-xl"></i>
-                </button>
-              </div>
-              
-              <div className="max-h-64 overflow-y-auto mb-4">
-                {project.users.length <= 1 ? (
-                  <p className="text-gray-500 text-center py-4">No collaborators to remove</p>
-                ) : (
-                  <ul className="space-y-2">
-                    {project.users.map((userr) => (
-                      userr._id !== user._id && (
-                        <li key={userr._id} className="flex items-center p-2 hover:bg-gray-50 rounded-lg">
-                          <input
-                            type="checkbox"
-                            id={`remove-user-${userr._id}`}
-                            checked={selectedRemoveUserIds.includes(userr._id)}
-                            onChange={(e) => {
-                              if (e.target.checked) {
-                                setSelectedRemoveUserIds([...selectedRemoveUserIds, userr._id]);
-                              } else {
-                                setSelectedRemoveUserIds(selectedRemoveUserIds.filter(id => id !== userr._id));
-                              }
-                            }}
-                            className="mr-3 rounded text-red-600 focus:ring-red-500"
+                  <section id="workspace-terminal" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background md:col-start-1 md:row-start-1">
+                    <div className="flex min-h-10 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface px-3">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <i className="ri-terminal-line text-muted" aria-hidden="true" />
+                        <span className="text-xs font-semibold">Terminal</span>
+                        <span className={`hidden text-[11px] sm:inline ${runtimeError ? "text-danger" : isRunning ? "text-success" : "text-muted"}`}>
+                          {runtimeError ? "Execution error" : isRunning ? "Process running" : webContainer ? "Runtime ready" : "Starting runtime"}
+                        </span>
+                      </div>
+                    </div>
+                    {runtimeError && (
+                      <p className="shrink-0 border-b border-danger/30 bg-danger/10 px-3 py-1.5 text-xs text-danger" role="alert">
+                        {runtimeError}
+                      </p>
+                    )}
+                    <pre
+                      ref={consoleOutputRef}
+                      role="log"
+                      aria-label="Terminal output"
+                      aria-live="polite"
+                      className="min-h-0 min-w-0 flex-1 overflow-auto whitespace-pre-wrap p-3 font-mono text-xs leading-5 text-foreground"
+                    >
+                      {runOutput || "Run the project to see terminal output."}
+                    </pre>
+                  </section>
+
+                  <WorkspaceResizeHandle
+                    active={activeResizePanel === "terminal"}
+                    ariaValueText={`${Math.round(workspaceLayout.terminalRatio * 100)} percent of output width for terminal`}
+                    className="hidden md:block md:col-start-2 md:row-start-1"
+                    controls="workspace-terminal workspace-live-preview"
+                    label="Resize terminal and live preview"
+                    min={25}
+                    max={75}
+                    onPointerDown={(event) => startWorkspaceResize(event, "terminal")}
+                    onDoubleClick={() => resetResizePanel("terminal")}
+                    onKeyDown={(event) => adjustWorkspaceLayout(event, "terminal")}
+                    orientation="vertical"
+                    value={Math.round(workspaceLayout.terminalRatio * 100)}
+                  />
+
+                  <section
+                    id="workspace-live-preview"
+                    ref={previewSectionRef}
+                    aria-label="Live preview"
+                    role={isPreviewMaximized ? "dialog" : "region"}
+                    aria-modal={isPreviewMaximized ? "true" : undefined}
+                    className={`${
+                      isPreviewMaximized ? "flex" : iframeUrl ? "flex" : "hidden md:flex"
+                    } min-h-0 min-w-0 flex-col overflow-hidden bg-background md:col-start-3 md:row-start-1 ${
+                      isPreviewMaximized ? "gc-workspace-preview--maximized" : ""
+                    }`}
+                  >
+                    <div className="flex min-h-10 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface px-3">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <i className="ri-window-line text-muted" aria-hidden="true" />
+                        <span className="text-xs font-semibold">Live preview</span>
+                      </div>
+                      <div className="flex min-w-0 items-center gap-1">
+                        {iframeUrl && (
+                          <>
+                            <form onSubmit={handleRouteChange} className="flex items-center">
+                              <input
+                                type="text"
+                                value={routing}
+                                onChange={(e) => setRouting(e.target.value)}
+                                aria-label="Preview route"
+                                placeholder="/"
+                                className="h-8 w-24 min-w-0 rounded-l-control border border-border bg-background px-2 py-1 text-xs text-foreground placeholder:text-muted focus-visible:border-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary sm:w-32"
+                              />
+                              <button
+                                type="submit"
+                                className="h-8 rounded-r-control border border-primary bg-primary px-2.5 text-xs font-medium text-background hover:brightness-110"
+                              >
+                                Go
+                              </button>
+                            </form>
+                            <button
+                              onClick={() => {
+                                try {
+                                  const url = new URL(iframeUrl);
+                                  setRouting('/');
+                                  setIframeUrl(`${url.origin}/`);
+                                } catch (error) {
+                                  console.error("Error navigating to preview home:", error);
+                                }
+                              }}
+                              type="button"
+                              className="grid h-8 w-8 place-items-center rounded-control border border-border text-muted hover:bg-elevated hover:text-foreground"
+                              title="Open preview home"
+                              aria-label="Open preview home"
+                            >
+                              <i className="ri-home-line" aria-hidden="true" />
+                            </button>
+                            <button
+                              onClick={() => {
+                                try {
+                                  const url = new URL(iframeUrl);
+                                  setIframeUrl(`${url.origin}${url.pathname}`);
+                                } catch (error) {
+                                  console.error("Error refreshing preview:", error);
+                                }
+                              }}
+                              type="button"
+                              className="grid h-8 w-8 place-items-center rounded-control border border-border text-muted hover:bg-elevated hover:text-foreground"
+                              title="Refresh preview"
+                              aria-label="Refresh preview"
+                            >
+                              <i className="ri-refresh-line" aria-hidden="true" />
+                            </button>
+                          </>
+                        )}
+                        <button
+                          ref={previewMaximizeButtonRef}
+                          type="button"
+                          onClick={() => setIsPreviewMaximized((maximized) => !maximized)}
+                          className="grid h-8 w-8 shrink-0 place-items-center rounded-control border border-border text-muted hover:bg-elevated hover:text-foreground"
+                          title={isPreviewMaximized ? "Restore live preview" : "Maximize live preview"}
+                          aria-label={isPreviewMaximized ? "Restore live preview" : "Maximize live preview"}
+                          aria-pressed={isPreviewMaximized}
+                        >
+                          <i
+                            className={isPreviewMaximized ? "ri-fullscreen-exit-line" : "ri-fullscreen-line"}
+                            aria-hidden="true"
                           />
-                          <label htmlFor={`remove-user-${userr._id}`} className="flex-1 cursor-pointer">
-                            <p className="text-sm font-medium text-gray-700">{userr.name}</p>
-                            <p className="text-xs text-gray-500">{userr.email}</p>
-                          </label>
-                        </li>
-                      )
-                    ))}
-                  </ul>
-                )}
+                        </button>
+                      </div>
+                    </div>
+                    <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
+                      {iframeUrl ? (
+                        <iframe
+                          src={iframeUrl}
+                          className="h-full w-full bg-white"
+                          title="Project Preview"
+                          sandbox="allow-forms allow-modals allow-pointer-lock allow-popups allow-same-origin allow-scripts allow-top-navigation"
+                        />
+                      ) : (
+                        <div className="flex h-full flex-col items-center justify-center px-4 text-center">
+                          <i className="ri-window-line mb-2 text-lg text-muted" aria-hidden="true" />
+                          <p className="text-xs font-medium text-foreground">Live preview</p>
+                          <p className="mt-1 text-[11px] leading-4 text-muted">
+                            Run the project to open its preview here.
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  </section>
+                </div>
               </div>
-              
-              <div className="flex justify-end space-x-3">
-                <button
-                  onClick={() => setShowRemoveModal(false)}
-                  className="px-4 py-2 text-sm text-gray-700 border border-gray-300 rounded-lg hover:bg-gray-50"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={handleRemoveCollaborator}
-                  disabled={selectedRemoveUserIds.length === 0}
-                  className={`px-4 py-2 text-sm text-white rounded-lg ${
-                    selectedRemoveUserIds.length === 0
-                      ? 'bg-red-400 cursor-not-allowed'
-                      : 'bg-red-600 hover:bg-red-700'
-                  }`}
-                >
-                  Remove Selected
-                </button>
-              </div>
-            </div>
+            </section>
           </div>
-        )}
-      </div>
+
+          <WorkspaceResizeHandle
+            active={activeResizePanel === "chat"}
+            ariaValueText={`${Math.round(resolveWorkspaceLayout(workspaceLayout, viewportWidth).chatWidth)} pixels`}
+            className={workspaceLayout.chatCollapsed ? "hidden" : "hidden md:block md:col-start-4 md:row-start-1"}
+            controls="workspace-editor workspace-collaboration"
+            label="Resize collaboration panel"
+            min={getResizeBounds("chat", workspaceLayout).min}
+            max={getResizeBounds("chat", workspaceLayout).max}
+            onPointerDown={(event) => startWorkspaceResize(event, "chat")}
+            onDoubleClick={() => resetResizePanel("chat")}
+            onKeyDown={(event) => adjustWorkspaceLayout(event, "chat")}
+            orientation="vertical"
+            value={resolveWorkspaceLayout(workspaceLayout, viewportWidth).chatWidth}
+          />
+  
+        <WorkspaceDialog
+          open={showAddModal}
+          onClose={() => setShowAddModal(false)}
+          title="Add collaborators"
+          description="Choose people to add to this project."
+        >
+          <div className="max-h-64 overflow-y-auto">
+            {allUsers.length === 0 ? (
+              <p className="py-4 text-sm text-muted" role="status">
+                No available users to add.
+              </p>
+            ) : (
+              <ul className="divide-y divide-border">
+                {allUsers.map((availableUser, index) => (
+                  <li key={availableUser._id} className="flex items-center gap-3 py-3">
+                    <input
+                      type="checkbox"
+                      id={`add-user-${availableUser._id}`}
+                      checked={selectedUserIds.includes(availableUser._id)}
+                      onChange={(event) => {
+                        if (event.target.checked) {
+                          setSelectedUserIds([...selectedUserIds, availableUser._id]);
+                        } else {
+                          setSelectedUserIds(selectedUserIds.filter(id => id !== availableUser._id));
+                        }
+                      }}
+                      className="h-4 w-4 accent-primary"
+                      data-dialog-initial-focus={index === 0 ? "" : undefined}
+                    />
+                    <label htmlFor={`add-user-${availableUser._id}`} className="min-w-0 flex-1 cursor-pointer">
+                      <span className="block truncate text-sm font-medium text-foreground">
+                        {availableUser.name}
+                      </span>
+                      <span className="block truncate text-xs text-muted">{availableUser.email}</span>
+                    </label>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          <div className="mt-5 flex justify-end gap-2 border-t border-border pt-4">
+            <button
+              type="button"
+              onClick={() => setShowAddModal(false)}
+              className="h-9 rounded-control border border-border px-3 text-xs font-medium text-foreground hover:bg-elevated"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleAddCollaborator}
+              disabled={selectedUserIds.length === 0}
+              className="h-9 rounded-control bg-primary px-3 text-xs font-semibold text-background hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Add selected
+            </button>
+          </div>
+        </WorkspaceDialog>
+
+        <WorkspaceDialog
+          open={showRemoveModal}
+          onClose={() => setShowRemoveModal(false)}
+          title="Remove collaborators"
+          description="Choose people to remove. You cannot remove yourself."
+        >
+          <div className="max-h-64 overflow-y-auto">
+            {project.users.length <= 1 ? (
+              <p className="py-4 text-sm text-muted" role="status">
+                No collaborators to remove.
+              </p>
+            ) : (
+              <ul className="divide-y divide-border">
+                {project.users.map((projectUser, index) => (
+                  projectUser._id !== user._id && (
+                    <li key={projectUser._id} className="flex items-center gap-3 py-3">
+                      <input
+                        type="checkbox"
+                        id={`remove-user-${projectUser._id}`}
+                        checked={selectedRemoveUserIds.includes(projectUser._id)}
+                        onChange={(event) => {
+                          if (event.target.checked) {
+                            setSelectedRemoveUserIds([...selectedRemoveUserIds, projectUser._id]);
+                          } else {
+                            setSelectedRemoveUserIds(selectedRemoveUserIds.filter(id => id !== projectUser._id));
+                          }
+                        }}
+                        className="h-4 w-4 accent-danger"
+                        data-dialog-initial-focus={index === 0 ? "" : undefined}
+                      />
+                      <label htmlFor={`remove-user-${projectUser._id}`} className="min-w-0 flex-1 cursor-pointer">
+                        <span className="block truncate text-sm font-medium text-foreground">{projectUser.name}</span>
+                        <span className="block truncate text-xs text-muted">{projectUser.email}</span>
+                      </label>
+                    </li>
+                  )
+                ))}
+              </ul>
+            )}
+          </div>
+          <div className="mt-5 flex justify-end gap-2 border-t border-border pt-4">
+            <button
+              type="button"
+              onClick={() => setShowRemoveModal(false)}
+              className="h-9 rounded-control border border-border px-3 text-xs font-medium text-foreground hover:bg-elevated"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleRemoveCollaborator}
+              disabled={selectedRemoveUserIds.length === 0}
+              className="h-9 rounded-control bg-danger px-3 text-xs font-semibold text-background hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Remove selected
+            </button>
+          </div>
+        </WorkspaceDialog>
+      </main>
     </div>
   );
 }
