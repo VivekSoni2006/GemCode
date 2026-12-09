@@ -1,86 +1,130 @@
-import { useState } from 'react';
-import { Link , useNavigate} from 'react-router-dom';
-import axios from "../config/axios"
-import { useUser } from '../context/user.context';
+import { useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import axios from "../config/axios";
+import AuthLayout from "../components/AuthLayout";
+import Button from "../components/ui/Button";
+import InlineAlert from "../components/ui/InlineAlert";
+import TextField from "../components/ui/TextField";
+import { getAuthErrorMessage } from "../auth/authErrors";
+import { useUser } from "../context/user.context";
 
 const Register = () => {
-
-  const [email , setEmail] = useState("");
-  const [password , setPassword] = useState("");
-  const [name , setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [name, setName] = useState("");
+  const [error, setError] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const navigate = useNavigate();
-  const {user , setUser} = useUser();
+  const { setUser } = useUser();
 
-  function submitHandler(e) {
+  async function submitHandler(event) {
+    event.preventDefault();
+    if (isSubmitting) return;
 
-    e.preventDefault();
+    setError("");
+    setIsSubmitting(true);
 
-    axios.post("/users/register" , {
-      name,
-      email,
-      password
-    }).then((res) => {
-      console.log(res.data);
+    try {
+      const response = await axios.post("/users/register", {
+        name,
+        email,
+        password,
+      });
 
-      localStorage.setItem("token" , res.data.token);
-      setUser(res.data.user);
-
+      localStorage.setItem("token", response.data.token);
+      setUser(response.data.user);
       navigate("/");
-    }).catch((err) => {
-      console.log(err.response.data);
-      console.log("error");
-    })
+    } catch (requestError) {
+      setError(getAuthErrorMessage(requestError, "create your account"));
+    } finally {
+      setIsSubmitting(false);
+    }
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-gray-950 to-gray-800">
-      <div className="bg-[#1e1e2f] p-10 rounded-3xl shadow-2xl w-full max-w-md border border-gray-700">
-        <h2 className="text-4xl font-bold text-white mb-8 text-center tracking-wide">Join Us Today</h2>
-        <form
-          onSubmit={submitHandler}
+    <AuthLayout>
+      <div>
+        <h1
+          id="register-title"
+          className="text-2xl font-semibold tracking-tight text-foreground"
         >
-          <div className="mb-5">
-            <label htmlFor="name" className="block text-sm text-gray-300 mb-2">Full Name</label>
-            <input
-              onChange={(e)=> {setName(e.target.value)}}
-              type="text"
-              id="name"
-              className="w-full px-4 py-3 rounded-xl bg-[#2a2a3b] text-white border border-gray-600 focus:outline-none focus:ring-2 focus:ring-purple-600"
-              placeholder="Enter your name"
-            />
-          </div>
-          <div className="mb-5">
-            <label htmlFor="email" className="block text-sm text-gray-300 mb-2">Email Address</label>
-            <input
-              onChange={(e)=> {setEmail(e.target.value)}}
-              type="email"
-              id="email"
-              className="w-full px-4 py-3 rounded-xl bg-[#2a2a3b] text-white border border-gray-600 focus:outline-none focus:ring-2 focus:ring-purple-600"
-              placeholder="Enter your email"
-            />
-          </div>
-          <div className="mb-6">
-            <label htmlFor="password" className="block text-sm text-gray-300 mb-2">Password</label>
-            <input
-              onChange={(e) => {setPassword(e.target.value)}}
-              type="password"
-              id="password"
-              className="w-full px-4 py-3 rounded-xl bg-[#2a2a3b] text-white border border-gray-600 focus:outline-none focus:ring-2 focus:ring-purple-600"
-              placeholder="Create a password"
-            />
-          </div>
-          <button
+          Create your account
+        </h1>
+        <p className="mt-2 text-sm leading-6 text-muted">
+          Start a shared coding workspace with GemCode.
+        </p>
+
+        <form
+          className="mt-8 space-y-5"
+          onSubmit={submitHandler}
+          aria-labelledby="register-title"
+        >
+          <InlineAlert id="register-error">{error}</InlineAlert>
+          <TextField
+            id="name"
+            name="name"
+            label="Full name"
+            type="text"
+            value={name}
+            onChange={(event) => {
+              setName(event.target.value);
+              setError("");
+            }}
+            autoComplete="name"
+            placeholder="Your name"
+            required
+          />
+          <TextField
+            id="email"
+            name="email"
+            label="Email address"
+            type="email"
+            value={email}
+            onChange={(event) => {
+              setEmail(event.target.value);
+              setError("");
+            }}
+            autoComplete="email"
+            placeholder="you@example.com"
+            required
+          />
+          <TextField
+            id="password"
+            name="password"
+            label="Password"
+            type="password"
+            value={password}
+            onChange={(event) => {
+              setPassword(event.target.value);
+              setError("");
+            }}
+            autoComplete="new-password"
+            placeholder="Create a password"
+            hint="Use at least 6 characters."
+            required
+            minLength={6}
+          />
+          <Button
+            className="w-full"
             type="submit"
-            className="w-full py-3 bg-purple-600 hover:bg-purple-700 text-white rounded-xl font-semibold tracking-wide transition duration-300"
+            isLoading={isSubmitting}
+            loadingLabel="Creating account..."
           >
-            Register
-          </button>
+            Create account
+          </Button>
         </form>
-        <p className="text-center text-sm text-gray-400 mt-6">
-          Already have an account? <Link to="/login" className="text-purple-400 hover:underline">Login here</Link>
+
+        <p className="mt-7 text-sm text-muted">
+          Already have an account?{" "}
+          <Link
+            to="/login"
+            className="font-medium text-primary underline-offset-4 hover:underline focus-visible:rounded-sm"
+          >
+            Sign in
+          </Link>
         </p>
       </div>
-    </div>
+    </AuthLayout>
   );
 };
 

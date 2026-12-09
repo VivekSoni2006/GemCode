@@ -1,74 +1,113 @@
-import { Link  , useNavigate} from 'react-router-dom';
+import { Link, useNavigate } from "react-router-dom";
 import axios from "../config/axios";
-import {useState} from "react";
-import { useUser } from '../context/user.context';
+import { useState } from "react";
+import AuthLayout from "../components/AuthLayout";
+import Button from "../components/ui/Button";
+import InlineAlert from "../components/ui/InlineAlert";
+import TextField from "../components/ui/TextField";
+import { getAuthErrorMessage } from "../auth/authErrors";
+import { useUser } from "../context/user.context";
 
 const Login = () => {
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const { setUser } = useUser();
+  const navigate = useNavigate();
 
-    const [email , setEmail] = useState("");
-    const [password , setPassword] = useState("");
-    const {user , setUser} = useUser();
+  async function submitHandler(event) {
+    event.preventDefault();
+    if (isSubmitting) return;
 
-    const navigate = useNavigate();
+    setError("");
+    setIsSubmitting(true);
 
-    function submitHandler(e) {
+    try {
+      const response = await axios.post("/users/login", {
+        email,
+        password,
+      });
 
-        e.preventDefault();
-
-        axios.post("/users/login" , {
-            email,
-            password
-        }).then((res)=> {
-            console.log(res.data);
-
-            localStorage.setItem("token" , res.data.token);
-            setUser(res.data.user);
-
-            navigate("/")
-        }).catch((err)=> {
-            console.log(err.response.data);
-        })
+      localStorage.setItem("token", response.data.token);
+      setUser(response.data.user);
+      navigate("/");
+    } catch (requestError) {
+      setError(getAuthErrorMessage(requestError, "sign in"));
+    } finally {
+      setIsSubmitting(false);
     }
+  }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-gray-950 to-gray-800">
-      <div className="bg-[#1e1e2f] p-10 rounded-3xl shadow-2xl w-full max-w-md border border-gray-700">
-        <h2 className="text-4xl font-bold text-white mb-8 text-center tracking-wide">Welcome Back</h2>
-        <form
-            onSubmit={submitHandler}
+    <AuthLayout>
+      <div>
+        <h1
+          id="login-title"
+          className="text-2xl font-semibold tracking-tight text-foreground"
         >
-          <div className="mb-5">
-            <label htmlFor="email" className="block text-sm text-gray-300 mb-2">Email Address</label>
-            <input
-                onChange={(e)=> setEmail(e.target.value)}
-              type="email"
-              id="email"
-              className="w-full px-4 py-3 rounded-xl bg-[#2a2a3b] text-white border border-gray-600 focus:outline-none focus:ring-2 focus:ring-purple-600"
-              placeholder="Enter your email"
-            />
-          </div>
-          <div className="mb-6">
-            <label htmlFor="password" className="block text-sm text-gray-300 mb-2">Password</label>
-            <input
-                onChange={(e)=> {setPassword(e.target.value)}}
-              type="password"
-              id="password"
-              className="w-full px-4 py-3 rounded-xl bg-[#2a2a3b] text-white border border-gray-600 focus:outline-none focus:ring-2 focus:ring-purple-600"
-              placeholder="Enter your password"
-            />
-          </div>
-          <button
+          Sign in to GemCode
+        </h1>
+        <p className="mt-2 text-sm leading-6 text-muted">
+          Use your account to return to your projects.
+        </p>
+
+        <form
+          className="mt-8 space-y-5"
+          onSubmit={submitHandler}
+          aria-labelledby="login-title"
+        >
+          <InlineAlert id="login-error">{error}</InlineAlert>
+          <TextField
+            id="email"
+            name="email"
+            label="Email address"
+            type="email"
+            value={email}
+            onChange={(event) => {
+              setEmail(event.target.value);
+              setError("");
+            }}
+            autoComplete="username"
+            placeholder="you@example.com"
+            required
+          />
+          <TextField
+            id="password"
+            name="password"
+            label="Password"
+            type="password"
+            value={password}
+            onChange={(event) => {
+              setPassword(event.target.value);
+              setError("");
+            }}
+            autoComplete="current-password"
+            placeholder="Enter your password"
+            required
+            minLength={6}
+          />
+          <Button
+            className="w-full"
             type="submit"
-            className="w-full py-3 bg-purple-600 hover:bg-purple-700 text-white rounded-xl font-semibold tracking-wide transition duration-300"
+            isLoading={isSubmitting}
+            loadingLabel="Signing in..."
           >
-            Sign In
-          </button>
+            Sign in
+          </Button>
         </form>
-        <p className="text-center text-sm text-gray-400 mt-6">
-          Don&apos;t have an account? <Link to="/register" className="text-purple-400 hover:underline">Create one</Link>
+
+        <p className="mt-7 text-sm text-muted">
+          New to GemCode?{" "}
+          <Link
+            to="/register"
+            className="font-medium text-primary underline-offset-4 hover:underline focus-visible:rounded-sm"
+          >
+            Create an account
+          </Link>
         </p>
       </div>
-    </div>
+    </AuthLayout>
   );
 };
 
