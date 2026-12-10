@@ -530,8 +530,8 @@ body.gc-workspace-resizing-y * {
 }
 
 *::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 8px;
+  height: 8px;
 }
 
 *::-webkit-scrollbar-track {
@@ -542,4 +542,8 @@ body.gc-workspace-resizing-y * {
   border: 2px solid rgb(var(--color-background));
   border-radius: 9999px;
   background: rgb(var(--color-border));
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: rgb(var(--color-text-secondary));
 }

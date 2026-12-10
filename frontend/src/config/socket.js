@@ -3,6 +3,7 @@ import socket from "socket.io-client";
 let socketInstance = null;
 
 export const initializeSocket = (projectId) => {
+    disconnectSocket();
 
     socketInstance = socket(import.meta.env.VITE_API_URL , {
         auth : {
@@ -15,6 +16,13 @@ export const initializeSocket = (projectId) => {
 
     return socketInstance;
 
+}
+
+export const disconnectSocket = () => {
+    if (!socketInstance) return;
+
+    socketInstance.disconnect();
+    socketInstance = null;
 }
 
 export const recieveMessage = (eventName , cb) => {

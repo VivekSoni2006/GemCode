@@ -1,25 +1,9 @@
-function GemCodeMark() {
+import GemCodeMark from "./GemCodeMark";
+
+function GemCodeBrand() {
   return (
     <div className="flex items-center gap-3">
-      <svg
-        aria-hidden="true"
-        viewBox="0 0 32 32"
-        className="h-8 w-8 text-primary"
-        fill="none"
-      >
-        <path
-          d="M5 10 11 4h10l6 6-4 15H9L5 10Z"
-          stroke="currentColor"
-          strokeLinejoin="round"
-          strokeWidth="1.5"
-        />
-        <path
-          d="M5 10h22M11 4l5 6 5-6M11 10l5 15 5-15"
-          stroke="currentColor"
-          strokeLinejoin="round"
-          strokeWidth="1.5"
-        />
-      </svg>
+      <GemCodeMark />
       <span className="text-lg font-semibold tracking-tight text-foreground">
         GemCode
       </span>
@@ -198,7 +182,7 @@ function AuthLayout({ children }) {
       </a>
       <div className="mx-auto grid min-h-screen w-full max-w-[1600px] grid-cols-1 lg:grid-cols-[minmax(0,1.08fr)_minmax(420px,0.92fr)]">
         <aside className="hidden flex-col justify-center gap-10 border-r border-border px-12 py-10 lg:flex xl:px-20 xl:py-12">
-          <GemCodeMark />
+          <GemCodeBrand />
           <div className="auth-brand">
             <div className="max-w-xl">
               <p className="text-3xl font-semibold leading-tight tracking-[-0.025em] text-foreground xl:text-4xl">
@@ -232,7 +216,7 @@ function AuthLayout({ children }) {
           className="flex min-h-screen flex-col bg-surface px-5 py-8 sm:px-8 lg:justify-center lg:px-12 lg:py-12"
         >
           <div className="mb-12 lg:hidden">
-            <GemCodeMark />
+            <GemCodeBrand />
           </div>
           <div
             id="auth-form"

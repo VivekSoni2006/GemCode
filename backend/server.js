@@ -8,6 +8,8 @@ import jwt from "jsonwebtoken";
 import { Server } from "socket.io";
 
 import projectModel from "./models/project.model.js";
+import userModel from "./models/user.model.js";
+import redisClient from "./services/redis.service.js";
 import { generateResult } from "./services/ai.service.js";
 
 const port = process.env.PORT || 3000;
@@ -25,7 +27,12 @@ const io = new Server(server, {
 io.use(async (socket , next) => {
     try {
 
-        const token = socket.handshake.auth?.token || socket.handshake.headers.authorization?.split(" ")[1];
+        const authorization = socket.handshake.headers.authorization;
+        const token = socket.handshake.auth?.token || (
+            authorization?.startsWith("Bearer ")
+                ? authorization.slice(7)
+                : null
+        );
         const projectId = socket.handshake.query.projectId;
 
         if(!token) {
@@ -38,15 +45,36 @@ io.use(async (socket , next) => {
             return next(new Error("Invalid Project"))
         }
 
-        socket.project = await projectModel.findById(projectId);
-
         const decoded = jwt.verify(token , process.env.JWT_SECRET_KEY);
 
         if(!decoded) {
             return next(new Error("Token authentication error"))
         }
 
+        const isBlackListed = await redisClient.get(token);
+        if (isBlackListed) {
+            return next(new Error("Socket.io authorization error"));
+        }
+
+        const user = await userModel.findOne({
+            email: decoded.email
+        }).select("_id");
+
+        if (!user) {
+            return next(new Error("Socket.io authorization error"));
+        }
+
+        socket.project = await projectModel.findOne({
+            _id: projectId,
+            users: user._id
+        });
+
+        if (!socket.project) {
+            return next(new Error("Project access denied"));
+        }
+
         socket.user = decoded;
+        socket.userId = user._id.toString();
 
         next();
 

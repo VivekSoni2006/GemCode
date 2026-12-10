@@ -1,10 +1,12 @@
-import React, { useState, useEffect, useRef, useId } from 'react';
-import { useUser } from "../context/user.context";
-import { Link, useLocation } from 'react-router-dom';
+import React, { useState, useEffect, useRef, useId, useCallback, useMemo } from 'react';
+import { useUser } from "../context/user-context";
+import { Link, useLocation, useParams } from 'react-router-dom';
 import axios from '../config/axios';
-import { initializeSocket, recieveMessage, sendMessage } from "../config/socket";
+import GemCodeMark from "../components/GemCodeMark";
+import InlineAlert from "../components/ui/InlineAlert";
+import { disconnectSocket, initializeSocket, recieveMessage, sendMessage } from "../config/socket";
 import Markdown from 'markdown-to-jsx';
-import CodeMirror from '@uiw/react-codemirror';
+import CodeMirror, { EditorView } from '@uiw/react-codemirror';
 import { javascript } from '@codemirror/lang-javascript';
 import { dracula } from '@uiw/codemirror-theme-dracula';
 import { getWebContainer } from '../config/webContainer';
@@ -24,6 +26,17 @@ const MAX_EXPLORER_WIDTH = 360;
 const MIN_CHAT_WIDTH = 260;
 const MAX_CHAT_WIDTH = 520;
 const MIN_EDITOR_WIDTH = 320;
+
+function useDebouncedValue(value, delay) {
+  const [debouncedValue, setDebouncedValue] = useState(value);
+
+  useEffect(() => {
+    const handler = setTimeout(() => setDebouncedValue(value), delay);
+    return () => clearTimeout(handler);
+  }, [value, delay]);
+
+  return debouncedValue;
+}
 
 function clampLayoutValue(value, minimum, maximum) {
   return Math.min(maximum, Math.max(minimum, value));
@@ -174,7 +187,14 @@ function WorkspaceResizeHandle({
   );
 }
 
-function WorkspaceDialog({ children, description, onClose, open, title }) {
+function WorkspaceDialog({
+  children,
+  description,
+  isBusy = false,
+  onClose,
+  open,
+  title,
+}) {
   const dialogRef = useRef(null);
   const titleId = useId();
   const descriptionId = useId();
@@ -198,20 +218,23 @@ function WorkspaceDialog({ children, description, onClose, open, title }) {
       aria-modal="true"
       aria-labelledby={titleId}
       aria-describedby={description ? descriptionId : undefined}
+      aria-busy={isBusy || undefined}
       onCancel={(event) => {
         event.preventDefault();
-        onClose();
+        if (!isBusy) onClose();
       }}
       onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (!isBusy && event.target === event.currentTarget) onClose();
       }}
     >
       <div className="relative p-6">
         <button
           type="button"
           onClick={onClose}
+          disabled={isBusy}
           aria-label={`Close ${title.toLowerCase()} dialog`}
-          className="absolute right-4 top-4 grid h-9 w-9 place-items-center rounded-control text-muted hover:bg-elevated hover:text-foreground"
+          title={`Close ${title.toLowerCase()} dialog`}
+          className="absolute right-4 top-4 grid h-9 w-9 place-items-center rounded-control text-muted hover:bg-elevated hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
         >
           <i className="ri-close-line text-xl" aria-hidden="true" />
         </button>
@@ -236,7 +259,6 @@ function WorkspaceDialog({ children, description, onClose, open, title }) {
 }
 
 function WriteAiMessage({ text }) {
-  const containerRef = useRef(null);
   const [parsedText, setParsedText] = useState({ text: '' });
   
   useEffect(() => {
@@ -246,7 +268,7 @@ function WriteAiMessage({ text }) {
         try {
           const parsed = JSON.parse(text);
           setParsedText(parsed);
-        } catch (error) {
+        } catch {
           // If not valid JSON, just use as text
           setParsedText({ text: text });
         }
@@ -259,26 +281,19 @@ function WriteAiMessage({ text }) {
     }
   }, [text]);
 
-  useEffect(() => {
-    if (containerRef.current) {
-      containerRef.current.scrollLeft = containerRef.current.scrollWidth;
-    }
-  }, [parsedText]);
-
   // Don't display code or fileTree, just show text message
   const displayText = typeof parsedText === 'object' && parsedText.text ? parsedText.text : parsedText;
 
   return (
     <article
-      className="max-w-full overflow-auto rounded-panel border border-primary/30 bg-primary/5 p-3"
-      ref={containerRef}
+      className="min-w-0 max-w-full overflow-hidden rounded-panel border border-primary/30 bg-primary/5 p-3"
     >
       <div className="mb-2 flex items-center gap-2 text-xs font-medium text-primary">
         <i className="ri-sparkling-line" aria-hidden="true" />
         <span>GemCode AI</span>
       </div>
       {displayText && (
-        <div className="break-words text-sm leading-6 text-foreground [&_a]:text-primary [&_a]:underline [&_a]:underline-offset-4 [&_blockquote]:border-l-2 [&_blockquote]:border-border [&_blockquote]:pl-3 [&_code]:rounded [&_code]:bg-elevated [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-[0.8em] [&_h1]:mb-2 [&_h1]:text-base [&_h1]:font-semibold [&_h2]:mb-2 [&_h2]:text-sm [&_h2]:font-semibold [&_li]:ml-4 [&_li]:list-disc [&_ol_li]:list-decimal [&_p]:mb-2 [&_pre]:my-3 [&_pre]:overflow-x-auto [&_pre]:rounded-control [&_pre]:border [&_pre]:border-border [&_pre]:bg-background [&_pre]:p-3 [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_ul]:my-2">
+        <div className="min-w-0 break-words text-sm leading-6 text-foreground [&_a]:text-primary [&_a]:underline [&_a]:underline-offset-4 [&_blockquote]:border-l-2 [&_blockquote]:border-border [&_blockquote]:pl-3 [&_code]:rounded [&_code]:bg-elevated [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-[0.8em] [&_h1]:mb-2 [&_h1]:text-base [&_h1]:font-semibold [&_h2]:mb-2 [&_h2]:text-sm [&_h2]:font-semibold [&_li]:ml-4 [&_li]:list-disc [&_ol_li]:list-decimal [&_p]:mb-2 [&_pre]:my-3 [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_pre]:rounded-control [&_pre]:border [&_pre]:border-border [&_pre]:bg-background [&_pre]:p-3 [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_ul]:my-2">
           <Markdown
             children={
               typeof displayText === 'string'
@@ -294,22 +309,33 @@ function WriteAiMessage({ text }) {
 
 function ProjectPage() {
   const location = useLocation();
+  const { projectId: routeProjectId } = useParams();
   const initialProject = location.state?.project || null;
+  const projectId = routeProjectId || initialProject?._id || null;
   const [project, setProject] = useState(null);
+  const [isLoadingProject, setIsLoadingProject] = useState(true);
+  const [projectError, setProjectError] = useState("");
   const [showDetails, setShowDetails] = useState(false);
   const [showAddModal, setShowAddModal] = useState(false);
   const [showRemoveModal, setShowRemoveModal] = useState(false);
+  const [isAddingCollaborators, setIsAddingCollaborators] = useState(false);
+  const [isRemovingCollaborators, setIsRemovingCollaborators] = useState(false);
+  const [availableUsersError, setAvailableUsersError] = useState("");
+  const [addCollaboratorError, setAddCollaboratorError] = useState("");
+  const [removeCollaboratorError, setRemoveCollaboratorError] = useState("");
   const [allUsers, setAllUsers] = useState([]);
   const [selectedUserIds, setSelectedUserIds] = useState([]);
   const [selectedRemoveUserIds, setSelectedRemoveUserIds] = useState([]);
-  const { user } = useUser();
+  const { user, refreshUser } = useUser();
   const [messages, setMessages] = useState([]);
   const [newMessage, setNewMessage] = useState('');
   const [fileTree, setFileTree] = useState({});
   const [selectedFile, setSelectedFile] = useState("");
   const [fileContent, setFileContent] = useState("");
+  const selectedFileRef = useRef(selectedFile);
   const messagesEndRef = useRef(null);
   const [webContainer, setWebContainer] = useState(null);
+  const webContainerRef = useRef(webContainer);
   const [isRunning, setIsRunning] = useState(false);
   const [runOutput, setRunOutput] = useState("");
   const [runtimeError, setRuntimeError] = useState("");
@@ -335,6 +361,11 @@ function ProjectPage() {
   const [isDirty, setIsDirty] = useState(false);
   const [saveError, setSaveError] = useState("");
   workspaceLayoutRef.current = workspaceLayout;
+
+  useEffect(() => {
+    selectedFileRef.current = selectedFile;
+    webContainerRef.current = webContainer;
+  }, [selectedFile, webContainer]);
   
   // Store reference to current running processes
   const activeProcessRef = useRef(null);
@@ -619,25 +650,11 @@ function ProjectPage() {
     setIsPreviewMaximized(false);
   };
   
-  // Debounce function for autosave
-  const useDebounce = (value, delay) => {
-    const [debouncedValue, setDebouncedValue] = useState(value);
-    
-    useEffect(() => {
-      const handler = setTimeout(() => {
-        setDebouncedValue(value);
-      }, delay);
-      
-      return () => {
-        clearTimeout(handler);
-      };
-    }, [value, delay]);
-    
-    return debouncedValue;
-  };
-  
-  // Debounced file content for autosave
-  const debouncedFileContent = useDebounce(fileContent, 1000);
+  const fileEdit = useMemo(
+    () => ({ fileName: selectedFile, contents: fileContent }),
+    [selectedFile, fileContent],
+  );
+  const debouncedFileEdit = useDebouncedValue(fileEdit, 1000);
 
   // Kill any active process
   const killActiveProcess = async () => {
@@ -680,7 +697,7 @@ function ProjectPage() {
       try {
         // Try to parse as JSON to validate
         JSON.parse(processedTree["package.json"].file.contents);
-      } catch (e) {
+      } catch {
         // If it's not valid JSON, create a basic valid package.json
         console.warn("Invalid package.json detected, creating a default one");
         processedTree["package.json"].file.contents = JSON.stringify({
@@ -721,13 +738,70 @@ function ProjectPage() {
     return processedTree;
   };
 
+  const loadProjectData = useCallback(async (projectId, isCurrent = () => true) => {
+    try {
+      const response = await axios.get(`/projects/get-project/${projectId}`);
+      if (!isCurrent()) return;
+
+      const projectData = response.data?.project;
+      if (!projectData) {
+        setProjectError("Project not found or you do not have access.");
+        return;
+      }
+
+      setProject(projectData);
+      setFileTree(projectData.fileTree || {});
+      setAvailableUsersError("");
+
+      try {
+        const userResponse = await axios.get("/users/all");
+        if (!isCurrent()) return;
+
+        const availableUsers = userResponse.data.users || [];
+        setAllUsers(availableUsers.filter(
+          (availableUser) =>
+            !projectData.users.some((projectUser) => projectUser._id === availableUser._id)
+        ));
+      } catch (error) {
+        console.error("Error fetching available collaborators:", error);
+        setAllUsers([]);
+        setAvailableUsersError("Could not load the collaborator list. Please try again later.");
+      }
+    } catch (error) {
+      if (!isCurrent()) return;
+
+      console.error("Error fetching project data:", error);
+      if (error.response?.status === 401) {
+        void refreshUser();
+      }
+      setProjectError(
+        error.response?.status === 404
+          ? "Project not found or you do not have access."
+          : "Could not load this project. Check your connection and try again.",
+      );
+      setProject(null);
+    } finally {
+      if (isCurrent()) {
+        setIsLoadingProject(false);
+      }
+    }
+  }, [refreshUser]);
+
   useEffect(() => {
-    if (initialProject) {
-      initializeSocket(initialProject._id);
+    let isCurrent = true;
+
+    if (projectId) {
+      setProject(null);
+      setProjectError("");
+      setIsLoadingProject(true);
+      setAllUsers([]);
+      setAvailableUsersError("");
+      initializeSocket(projectId);
 
       // Initialize WebContainer only once
-      if (!webContainer) {
+      if (!webContainerRef.current) {
         getWebContainer().then(container => {
+          webContainerRef.current = container;
           setWebContainer(container);
           console.log("Web container started");
         }).catch(error => {
@@ -738,6 +812,7 @@ function ProjectPage() {
       }
 
       recieveMessage("project-message", (data) => {
+        if (!isCurrent) return;
         const ID = `${data?.sender?._id?.toString?.() || "temp"}${Math.random().toString(12)}`;
 
         // Check if message is from AI and try to parse JSON
@@ -759,9 +834,9 @@ function ProjectPage() {
               // Kill any running process before mounting new files
               killActiveProcess().then(() => {
                 // Mount files to webContainer when available
-                if (webContainer) {
+                if (webContainerRef.current) {
                   console.log("Mounting file tree:", validatedFileTree);
-                  webContainer.mount(validatedFileTree).catch(err => {
+                  webContainerRef.current.mount(validatedFileTree).catch(err => {
                     console.error("Error mounting file tree:", err);
                     setRunOutput(prev => prev + `\nError mounting files: ${err.message}\n`);
                     setRuntimeError(err.message || "Could not load generated files into the runtime.");
@@ -770,8 +845,9 @@ function ProjectPage() {
               });
               
               // If the currently selected file exists in the new fileTree, update its content
-              if (selectedFile && validatedFileTree[selectedFile] && validatedFileTree[selectedFile].file) {
-                setFileContent(validatedFileTree[selectedFile].file.contents);
+              const currentSelectedFile = selectedFileRef.current;
+              if (currentSelectedFile && validatedFileTree[currentSelectedFile]?.file) {
+                setFileContent(validatedFileTree[currentSelectedFile].file.contents);
               }
             }
           } catch (e) {
@@ -789,61 +865,48 @@ function ProjectPage() {
       });
 
       // Fetch project data and users
-      fetchProjectData(initialProject._id);
+      void loadProjectData(projectId, () => isCurrent);
+    } else {
+      setIsLoadingProject(false);
+      setProjectError("This project link is incomplete. Return to your projects.");
     }
     
-    // Cleanup function to kill any active processes on unmount
     return () => {
+      isCurrent = false;
+      disconnectSocket();
       killActiveProcess();
     };
-  }, [initialProject]);
-  
-  // Function to fetch project data
-  const fetchProjectData = (projectId) => {
-    axios.get(`/projects/get-project/${projectId}`)
-      .then((res) => {
-        const projectData = res.data.project;
-        setProject(projectData);
+  }, [projectId, loadProjectData]);
 
-        // Fetch all users who are not already collaborators
-        axios.get('/users/all')
-          .then((userRes) => {
-            const filteredUsers = userRes.data.users.filter(
-              (user) => !projectData.users.some((u) => u._id === user._id)
-            );
-            setAllUsers(filteredUsers);
-          })
-          .catch(err => console.error('Error fetching users:', err));
-      })
-      .catch((err) => console.error('Error fetching project data:', err));
-  };
-
-  // Auto-save file content when it changes
+  // Keep the debounced edit associated with the file it came from.
   useEffect(() => {
-    try {
-      if (debouncedFileContent && selectedFile && fileTree && fileTree[selectedFile] && fileTree[selectedFile].file) {
-        // Only update if content has changed
-        if (fileTree[selectedFile].file.contents !== debouncedFileContent) {
-          const updatedFileTree = { ...fileTree };
-          updatedFileTree[selectedFile] = { 
-            ...fileTree[selectedFile],
-            file: {
-              ...fileTree[selectedFile].file,
-              contents: debouncedFileContent
-            }
-          };
-          setFileTree(updatedFileTree);
-        }
+    const { fileName, contents } = debouncedFileEdit;
+    if (!fileName) return;
+
+    setFileTree((currentFileTree) => {
+      const currentEntry = currentFileTree[fileName];
+      if (!currentEntry?.file || currentEntry.file.contents === contents) {
+        return currentFileTree;
       }
-    } catch (error) {
-      console.error("Error in auto-save:", error);
-    }
-  }, [debouncedFileContent]);
+
+      return {
+        ...currentFileTree,
+        [fileName]: {
+          ...currentEntry,
+          file: { ...currentEntry.file, contents },
+        },
+      };
+    });
+  }, [debouncedFileEdit]);
 
   // Auto scroll to bottom when messages change
   useEffect(() => {
     if (messagesEndRef.current) {
-      messagesEndRef.current.scrollIntoView({ behavior: 'smooth' });
+      const reduceMotion =
+        window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+      messagesEndRef.current.scrollIntoView({
+        behavior: reduceMotion ? "auto" : "smooth",
+      });
     }
   }, [messages]);
 
@@ -900,7 +963,6 @@ function ProjectPage() {
 
   // Check viewport size and adjust sidebar visibility
   useEffect(() => {
-    setFileTree(initialProject.fileTree)
     const handleResize = () => {
       setViewportWidth(window.innerWidth);
       if (window.innerWidth < 768) {
@@ -923,54 +985,85 @@ function ProjectPage() {
   }, []);
 
   // Function to determine language extension for CodeMirror
-  const getLanguageExtension = (filename) => {
+  const getLanguageExtension = () => {
     // Only use JavaScript for now
     return javascript();
   };
 
-  const handleAddCollaborator = () => {
-    if (!selectedUserIds.length || !project) return;
+  const handleAddCollaborator = async () => {
+    if (!selectedUserIds.length || !project || isAddingCollaborators) return;
 
-    axios.put('/projects/add-user', {
-      projectId: project._id,
-      users: selectedUserIds
-    })
-      .then((res) => {
-        const addedUsers = allUsers.filter((u) => selectedUserIds.includes(u._id));
-        setProject((prev) => ({
-          ...prev,
-          users: [...prev.users, ...addedUsers]
-        }));
-        setAllUsers((prev) => prev.filter((u) => !selectedUserIds.includes(u._id)));
-        setSelectedUserIds([]);
-        setShowAddModal(false);
-      })
-      .catch((err) => console.error('Error adding collaborators:', err));
+    const userIds = [...selectedUserIds];
+    setAddCollaboratorError("");
+    setIsAddingCollaborators(true);
+
+    try {
+      await axios.put("/projects/add-user", {
+        projectId: project._id,
+        users: userIds,
+      });
+
+      const addedUsers = allUsers.filter((availableUser) =>
+        userIds.includes(availableUser._id),
+      );
+      setProject((currentProject) =>
+        currentProject
+          ? { ...currentProject, users: [...currentProject.users, ...addedUsers] }
+          : currentProject,
+      );
+      setAllUsers((availableUsers) =>
+        availableUsers.filter((availableUser) => !userIds.includes(availableUser._id)),
+      );
+      setSelectedUserIds([]);
+      setShowAddModal(false);
+    } catch (error) {
+      console.error("Could not add project collaborators.", error);
+      setAddCollaboratorError("Couldn't add these collaborators. Please try again.");
+    } finally {
+      setIsAddingCollaborators(false);
+    }
   };
-  
-  const handleRemoveCollaborator = () => {
-    if (!selectedRemoveUserIds.length || !project) return;
 
-    if (selectedRemoveUserIds.includes(user._id)) {
+  const handleRemoveCollaborator = async () => {
+    if (!selectedRemoveUserIds.length || !project || isRemovingCollaborators) return;
+
+    if (selectedRemoveUserIds.includes(user?._id)) {
       console.warn('You cannot remove yourself from the project.');
       return;
     }
-    
-    axios.put('/projects/remove-user', {
-      projectId: project._id,
-      users: selectedRemoveUserIds
-    })
-      .then((res) => {
-        const removedUsers = project.users.filter((u) => selectedRemoveUserIds.includes(u._id));
-        setProject((prev) => ({
-          ...prev,
-          users: prev.users.filter((u) => !selectedRemoveUserIds.includes(u._id))
-        }));
-        setAllUsers((prev) => [...prev, ...removedUsers]);
-        setSelectedRemoveUserIds([]);
-        setShowRemoveModal(false);
-      })
-      .catch((err) => console.error('Error removing collaborators:', err));
+
+    const userIds = [...selectedRemoveUserIds];
+    setRemoveCollaboratorError("");
+    setIsRemovingCollaborators(true);
+
+    try {
+      await axios.put("/projects/remove-user", {
+        projectId: project._id,
+        users: userIds,
+      });
+
+      const removedUsers = project.users.filter((projectUser) =>
+        userIds.includes(projectUser._id),
+      );
+      setProject((currentProject) =>
+        currentProject
+          ? {
+              ...currentProject,
+              users: currentProject.users.filter(
+                (projectUser) => !userIds.includes(projectUser._id),
+              ),
+            }
+          : currentProject,
+      );
+      setAllUsers((availableUsers) => [...availableUsers, ...removedUsers]);
+      setSelectedRemoveUserIds([]);
+      setShowRemoveModal(false);
+    } catch (error) {
+      console.error("Could not remove project collaborators.", error);
+      setRemoveCollaboratorError("Couldn't remove these collaborators. Please try again.");
+    } finally {
+      setIsRemovingCollaborators(false);
+    }
   };
 
   const handleSendMessage = () => {
@@ -1044,7 +1137,7 @@ function ProjectPage() {
           // Validate package.json is proper JSON
           const packageContent = updatedFileTree["package.json"].file.contents;
           JSON.parse(packageContent);
-        } catch (e) {
+        } catch {
           setRunOutput(prev => prev + `\nError: package.json is not valid JSON. Creating default package.json...\n`);
           updatedFileTree["package.json"].file.contents = JSON.stringify({
             "name": "web-project",
@@ -1220,14 +1313,35 @@ function ProjectPage() {
     }
   };
 
-  if (!project) return (
-    <div className="flex min-h-screen items-center justify-center bg-background text-foreground">
-      <div className="flex items-center gap-3 text-sm text-muted" role="status">
-        <span className="gc-spinner text-primary" aria-hidden="true" />
-        <span>Loading project…</span>
+  if (!project) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background px-4 text-foreground">
+        {isLoadingProject ? (
+          <div
+            className="flex items-center gap-3 text-sm text-muted"
+            role="status"
+            aria-live="polite"
+            aria-busy="true"
+          >
+            <span className="gc-spinner text-primary" aria-hidden="true" />
+            <span>Loading project…</span>
+          </div>
+        ) : (
+          <div className="flex max-w-md flex-col items-start gap-4">
+            <p className="text-sm text-danger" role="alert">
+              {projectError || "This project is unavailable."}
+            </p>
+            <Link
+              to="/"
+              className="rounded-control border border-border px-3 py-2 text-sm text-foreground hover:bg-elevated focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            >
+              Back to projects
+            </Link>
+          </div>
+        )}
       </div>
-    </div>
-  );
+    );
+  }
 
   return (
     <div className="flex h-screen min-h-[480px] flex-col overflow-hidden bg-background text-foreground">
@@ -1242,25 +1356,7 @@ function ProjectPage() {
             <i className="ri-arrow-left-line text-lg" aria-hidden="true" />
           </Link>
           <span className="hidden shrink-0 items-center gap-2 sm:flex">
-            <svg
-              aria-hidden="true"
-              viewBox="0 0 32 32"
-              className="h-6 w-6 text-primary"
-              fill="none"
-            >
-              <path
-                d="M5 10 11 4h10l6 6-4 15H9L5 10Z"
-                stroke="currentColor"
-                strokeLinejoin="round"
-                strokeWidth="1.5"
-              />
-              <path
-                d="M5 10h22M11 4l5 6 5-6M11 10l5 15 5-15"
-                stroke="currentColor"
-                strokeLinejoin="round"
-                strokeWidth="1.5"
-              />
-            </svg>
+            <GemCodeMark className="h-6 w-6 text-primary" />
             <span className="text-sm font-semibold tracking-tight">GemCode</span>
           </span>
           <span className="hidden h-5 w-px bg-border sm:block" aria-hidden="true" />
@@ -1344,6 +1440,7 @@ function ProjectPage() {
               onClick={handleStopCode}
               className="inline-flex h-8 items-center gap-1.5 rounded-control border border-border px-2.5 text-xs font-medium text-foreground hover:bg-elevated"
               title="Stop project"
+              aria-label="Stop project"
             >
               <i className="ri-stop-line text-base text-danger" aria-hidden="true" />
               <span className="hidden sm:inline">Stop</span>
@@ -1354,6 +1451,7 @@ function ProjectPage() {
               onClick={handleRunCode}
               className="inline-flex h-8 items-center gap-1.5 rounded-control bg-success px-2.5 text-xs font-semibold text-background hover:brightness-110"
               title="Run project"
+              aria-label="Run project"
             >
               <i className="ri-play-line text-base" aria-hidden="true" />
               <span className="hidden sm:inline">Run</span>
@@ -1372,7 +1470,7 @@ function ProjectPage() {
             setShowFileSidebar(false);
           }}
           className={`h-8 rounded-control px-3 text-xs font-medium ${showChatSidebar ? 'bg-elevated text-foreground' : 'text-muted hover:bg-elevated'}`}>
-          <i className="ri-chat-3-line mr-1"></i> Chat
+          <i className="ri-chat-3-line mr-1" aria-hidden="true" /> Chat
         </button>
         <button 
           type="button"
@@ -1382,7 +1480,7 @@ function ProjectPage() {
             setShowFileSidebar(true);
           }}
           className={`h-8 rounded-control px-3 text-xs font-medium ${showFileSidebar ? 'bg-elevated text-foreground' : 'text-muted hover:bg-elevated'}`}>
-          <i className="ri-code-line mr-1"></i> Code
+          <i className="ri-code-line mr-1" aria-hidden="true" /> Code
         </button>
       </nav>
   
@@ -1408,7 +1506,10 @@ function ProjectPage() {
               <div className="flex shrink-0 items-center gap-1">
                 <button
                   type="button"
-                  onClick={() => setShowAddModal(true)}
+                  onClick={() => {
+                    setAddCollaboratorError("");
+                    setShowAddModal(true);
+                  }}
                   className="grid h-8 w-8 place-items-center rounded-control text-muted hover:bg-elevated hover:text-primary"
                   title="Add collaborator"
                   aria-label="Add collaborator"
@@ -1417,7 +1518,10 @@ function ProjectPage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setShowRemoveModal(true)}
+                  onClick={() => {
+                    setRemoveCollaboratorError("");
+                    setShowRemoveModal(true);
+                  }}
                   className="grid h-8 w-8 place-items-center rounded-control text-muted hover:bg-elevated hover:text-danger"
                   title="Remove collaborator"
                   aria-label="Remove collaborator"
@@ -1599,6 +1703,7 @@ function ProjectPage() {
                       <button
                         type="button"
                         aria-current={selectedFile === fileName ? "page" : undefined}
+                        title={fileName}
                         onClick={() => handleFileSelect(fileName)}
                         className={`flex min-h-8 w-full items-center gap-2 rounded-control px-2 text-left text-xs ${
                           selectedFile === fileName
@@ -1650,7 +1755,10 @@ function ProjectPage() {
                 {/* Editor toolbar - modified to include Save button */}
                 <div className="flex min-h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-background px-3">
                   <div className="flex min-w-0 items-center gap-2">
-                    <span className="truncate text-xs font-medium text-foreground">
+                    <span
+                      className="truncate text-xs font-medium text-foreground"
+                      title={selectedFile || undefined}
+                    >
                       {selectedFile ? (
                         <>
                           <i className="ri-file-code-line mr-1.5 text-primary" aria-hidden="true" />
@@ -1694,7 +1802,12 @@ function ProjectPage() {
                       height="100%"
                       theme={dracula}
                       onChange={handleCodeChange}
-                      extensions={[getLanguageExtension(selectedFile)]}
+                      extensions={[
+                        getLanguageExtension(),
+                        EditorView.contentAttributes.of({
+                          "aria-label": selectedFile ? `Code editor for ${selectedFile}` : "Code editor",
+                        }),
+                      ]}
                       basicSetup={{
                         lineNumbers: true,
                         highlightActiveLineGutter: true,
@@ -1769,7 +1882,7 @@ function ProjectPage() {
                       role="log"
                       aria-label="Terminal output"
                       aria-live="polite"
-                      className="min-h-0 min-w-0 flex-1 overflow-auto whitespace-pre-wrap p-3 font-mono text-xs leading-5 text-foreground"
+                      className="min-h-0 min-w-0 flex-1 overflow-auto whitespace-pre p-3 font-mono text-xs leading-5 text-foreground"
                     >
                       {runOutput || "Run the project to see terminal output."}
                     </pre>
@@ -1921,9 +2034,12 @@ function ProjectPage() {
           onClose={() => setShowAddModal(false)}
           title="Add collaborators"
           description="Choose people to add to this project."
+          isBusy={isAddingCollaborators}
         >
+          {availableUsersError && <InlineAlert>{availableUsersError}</InlineAlert>}
+          {addCollaboratorError && <InlineAlert>{addCollaboratorError}</InlineAlert>}
           <div className="max-h-64 overflow-y-auto">
-            {allUsers.length === 0 ? (
+            {availableUsersError ? null : allUsers.length === 0 ? (
               <p className="py-4 text-sm text-muted" role="status">
                 No available users to add.
               </p>
@@ -1935,6 +2051,7 @@ function ProjectPage() {
                       type="checkbox"
                       id={`add-user-${availableUser._id}`}
                       checked={selectedUserIds.includes(availableUser._id)}
+                      disabled={isAddingCollaborators}
                       onChange={(event) => {
                         if (event.target.checked) {
                           setSelectedUserIds([...selectedUserIds, availableUser._id]);
@@ -1960,17 +2077,20 @@ function ProjectPage() {
             <button
               type="button"
               onClick={() => setShowAddModal(false)}
-              className="h-9 rounded-control border border-border px-3 text-xs font-medium text-foreground hover:bg-elevated"
+              disabled={isAddingCollaborators}
+              className="h-9 rounded-control border border-border px-3 text-xs font-medium text-foreground hover:bg-elevated disabled:cursor-not-allowed disabled:opacity-50"
             >
               Cancel
             </button>
             <button
               type="button"
               onClick={handleAddCollaborator}
-              disabled={selectedUserIds.length === 0}
+              disabled={isAddingCollaborators || selectedUserIds.length === 0}
+              aria-busy={isAddingCollaborators || undefined}
               className="h-9 rounded-control bg-primary px-3 text-xs font-semibold text-background hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              Add selected
+              {isAddingCollaborators && <span className="gc-spinner" aria-hidden="true" />}
+              {isAddingCollaborators ? "Adding..." : "Add selected"}
             </button>
           </div>
         </WorkspaceDialog>
@@ -1980,7 +2100,9 @@ function ProjectPage() {
           onClose={() => setShowRemoveModal(false)}
           title="Remove collaborators"
           description="Choose people to remove. You cannot remove yourself."
+          isBusy={isRemovingCollaborators}
         >
+          {removeCollaboratorError && <InlineAlert>{removeCollaboratorError}</InlineAlert>}
           <div className="max-h-64 overflow-y-auto">
             {project.users.length <= 1 ? (
               <p className="py-4 text-sm text-muted" role="status">
@@ -1995,6 +2117,7 @@ function ProjectPage() {
                         type="checkbox"
                         id={`remove-user-${projectUser._id}`}
                         checked={selectedRemoveUserIds.includes(projectUser._id)}
+                        disabled={isRemovingCollaborators}
                         onChange={(event) => {
                           if (event.target.checked) {
                             setSelectedRemoveUserIds([...selectedRemoveUserIds, projectUser._id]);
@@ -2019,17 +2142,20 @@ function ProjectPage() {
             <button
               type="button"
               onClick={() => setShowRemoveModal(false)}
-              className="h-9 rounded-control border border-border px-3 text-xs font-medium text-foreground hover:bg-elevated"
+              disabled={isRemovingCollaborators}
+              className="h-9 rounded-control border border-border px-3 text-xs font-medium text-foreground hover:bg-elevated disabled:cursor-not-allowed disabled:opacity-50"
             >
               Cancel
             </button>
             <button
               type="button"
               onClick={handleRemoveCollaborator}
-              disabled={selectedRemoveUserIds.length === 0}
+              disabled={isRemovingCollaborators || selectedRemoveUserIds.length === 0}
+              aria-busy={isRemovingCollaborators || undefined}
               className="h-9 rounded-control bg-danger px-3 text-xs font-semibold text-background hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              Remove selected
+              {isRemovingCollaborators && <span className="gc-spinner" aria-hidden="true" />}
+              {isRemovingCollaborators ? "Removing..." : "Remove selected"}
             </button>
           </div>
         </WorkspaceDialog>

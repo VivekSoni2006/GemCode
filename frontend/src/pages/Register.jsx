@@ -6,7 +6,7 @@ import Button from "../components/ui/Button";
 import InlineAlert from "../components/ui/InlineAlert";
 import TextField from "../components/ui/TextField";
 import { getAuthErrorMessage } from "../auth/authErrors";
-import { useUser } from "../context/user.context";
+import { useUser } from "../context/user-context";
 
 const Register = () => {
   const [email, setEmail] = useState("");

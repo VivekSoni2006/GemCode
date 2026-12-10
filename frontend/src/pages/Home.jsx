@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import GemCodeMark from "../components/GemCodeMark";
 import Button from "../components/ui/Button";
 import InlineAlert from "../components/ui/InlineAlert";
 import TextField from "../components/ui/TextField";
-import { useUser } from "../context/user.context";
+import { useUser } from "../context/user-context";
 import axios from "../config/axios";
 
 function ProjectDialog({
@@ -59,6 +60,7 @@ function ProjectDialog({
           variant="quiet"
           className="absolute right-4 top-4 h-9 w-9 !min-h-0 shrink-0 p-0 text-muted"
           aria-label={`Close ${title.toLowerCase()} dialog`}
+          title={`Close ${title.toLowerCase()} dialog`}
           disabled={isBusy}
           onClick={requestClose}
         >
@@ -164,6 +166,7 @@ function ProjectActionsMenu({ onDelete, project }) {
         variant="quiet"
         className="h-11 w-11 min-h-11 shrink-0 cursor-pointer p-0 text-muted"
         aria-label={`More actions for ${project.name}`}
+        title={`More actions for ${project.name}`}
         aria-haspopup="menu"
         aria-expanded={isOpen}
         aria-controls={isOpen ? menuId : undefined}
@@ -204,7 +207,7 @@ function ProjectRow({ onDelete, project }) {
     <li>
       <article className="grid min-h-[76px] grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2 rounded-panel border border-border bg-surface px-3 py-2 transition-colors hover:border-primary/40 sm:grid-cols-[minmax(0,1fr)_auto_auto_1px_44px] sm:gap-4 sm:px-4 lg:px-5">
         <Link
-          to="/project"
+          to={`/project/${project._id}`}
           state={{ project }}
           className="group flex min-w-0 cursor-pointer items-center gap-3 rounded-control focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background sm:gap-4"
         >
@@ -236,9 +239,10 @@ function ProjectRow({ onDelete, project }) {
           className="hidden h-9 border-l border-border sm:block"
         />
         <Link
-          to="/project"
+          to={`/project/${project._id}`}
           state={{ project }}
           aria-label={`Open ${project.name}`}
+          title={`Open ${project.name}`}
           className="hidden h-11 w-11 items-center justify-center rounded-control text-muted hover:bg-elevated hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:inline-flex"
         >
           <i className="ri-arrow-right-line text-xl" aria-hidden="true" />
@@ -274,7 +278,7 @@ function ProjectListSkeleton() {
 }
 
 function Home() {
-  const { user } = useUser();
+  const { user, setUser } = useUser();
   const navigate = useNavigate();
   const [projects, setProjects] = useState([]);
   const [isLoadingProjects, setIsLoadingProjects] = useState(true);
@@ -398,9 +402,25 @@ function Home() {
     }
   };
 
-  const handleLogout = () => {
-    localStorage.removeItem("token");
-    navigate("/login");
+  const handleLogout = async () => {
+    let logoutWarning = "";
+
+    try {
+      await axios.get("/users/logout");
+    } catch (error) {
+      console.error("Could not revoke the current session.", error);
+      if (error.response?.status !== 401) {
+        logoutWarning =
+          "You are signed out on this device, but the server could not revoke the session.";
+      }
+    } finally {
+      localStorage.removeItem("token");
+      setUser(null);
+      navigate("/login", {
+        replace: true,
+        state: logoutWarning ? { logoutWarning } : undefined,
+      });
+    }
   };
 
   const userInitials =
@@ -428,10 +448,7 @@ function Home() {
               className="flex shrink-0 items-center gap-2 text-lg font-semibold tracking-tight text-foreground sm:gap-3 sm:text-xl"
               aria-label="GemCode home"
             >
-              <i
-                className="ri-code-s-slash-line text-2xl text-primary"
-                aria-hidden="true"
-              />
+              <GemCodeMark className="h-6 w-6 text-primary" />
               <span>GemCode</span>
             </Link>
             <nav
@@ -452,7 +469,8 @@ function Home() {
           </div>
           <details className="gc-account-menu relative shrink-0">
             <summary
-              aria-label="Open account menu"
+              aria-label="Account menu"
+              title="Account menu"
               className="flex cursor-pointer items-center gap-2 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
             >
               <span className="grid h-9 w-9 place-items-center rounded-full bg-primary/20 text-sm font-semibold text-foreground">
@@ -532,6 +550,7 @@ function Home() {
               />
               <select
                 aria-label="Sort projects"
+                title="Sort projects"
                 value={sortOrder}
                 onChange={(event) => setSortOrder(event.target.value)}
                 disabled={isLoadingProjects || Boolean(projectsError)}

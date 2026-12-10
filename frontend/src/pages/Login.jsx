@@ -1,4 +1,4 @@
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import axios from "../config/axios";
 import { useState } from "react";
 import AuthLayout from "../components/AuthLayout";
@@ -6,12 +6,13 @@ import Button from "../components/ui/Button";
 import InlineAlert from "../components/ui/InlineAlert";
 import TextField from "../components/ui/TextField";
 import { getAuthErrorMessage } from "../auth/authErrors";
-import { useUser } from "../context/user.context";
+import { useUser } from "../context/user-context";
 
 const Login = () => {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState("");
+  const location = useLocation();
+  const [error, setError] = useState(location.state?.logoutWarning || "");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const { setUser } = useUser();
   const navigate = useNavigate();

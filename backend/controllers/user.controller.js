@@ -78,9 +78,26 @@ const loginController = async (req,res) => {
 
 
 const profileController = async function(req , res) {
-    res.status(200).json({
-        user : req.user
-    })
+    try {
+        const user = await userModel.findOne({
+            email: req.user.email
+        }).select("_id name email");
+
+        if (!user) {
+            return res.status(401).json({
+                error: "Please authenticate"
+            });
+        }
+
+        return res.status(200).json({
+            user
+        });
+    } catch (err) {
+        console.error("Unable to load authenticated user profile:", err);
+        return res.status(500).json({
+            error: "Unable to load authenticated user profile"
+        });
+    }
 }
 
 

@@ -93,7 +93,7 @@ const addUsersToProject = async({projectId , users , userId}) => {
     return updatedProject;
 }
 
-const getProjectById = async({projectId}) => {
+const getProjectById = async({projectId, userId}) => {
     if(!projectId) {
         throw new Error("projectId is required")
     }
@@ -102,13 +102,19 @@ const getProjectById = async({projectId}) => {
         throw new Error("Invalid ProjectId");
     }
 
-    const project = await projectModel.findById(projectId
-    ).populate("users")
+    if (!userId || !mongoose.Types.ObjectId.isValid(userId)) {
+        throw new Error("Valid userId is required");
+    }
+
+    const project = await projectModel.findOne({
+        _id: projectId,
+        users: userId
+    }).populate("users")
 
     return project;
 }
 
-const updateFileTree = async({projectId , fileTree}) => {
+const updateFileTree = async({projectId , fileTree, userId}) => {
     if (!projectId) {
         throw new Error("projectId is required")
     }
@@ -121,8 +127,13 @@ const updateFileTree = async({projectId , fileTree}) => {
         throw new Error("fileTree is required")
     }
 
+    if (!userId || !mongoose.Types.ObjectId.isValid(userId)) {
+        throw new Error("Valid userId is required");
+    }
+
     const project = await projectModel.findOneAndUpdate({
-        _id: projectId
+        _id: projectId,
+        users: userId
     }, {
         fileTree
     }, {
@@ -195,13 +206,10 @@ const deleteProject = async ({projectId , userId}) => {
     }
 
     try {
-        const deletedProject = await projectModel.findByIdAndDelete(projectId);
-
-        if (!deletedProject) {
-            throw new Error('Project not found or already deleted');
-        }
-
-        return deletedProject;
+        return await projectModel.findOneAndDelete({
+            _id: projectId,
+            users: userId
+        });
     } catch (error) {
         console.error('Error deleting project:', error);
         throw new Error('An error occurred while deleting the project');
